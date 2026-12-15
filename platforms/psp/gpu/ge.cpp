@@ -95,6 +95,54 @@ void mul44(const Matrix44 &m, const float in[4], float out[4]) {
     }
 }
 
+void mul44_m43(const Matrix44 &p, const Matrix43 &v, Matrix44 &out) {
+    for (int c = 0; c < 3; ++c) {
+        const float v0 = v.m[static_cast<std::size_t>(c * 3 + 0)];
+        const float v1 = v.m[static_cast<std::size_t>(c * 3 + 1)];
+        const float v2 = v.m[static_cast<std::size_t>(c * 3 + 2)];
+        for (int r = 0; r < 4; ++r) {
+            out.m[static_cast<std::size_t>(c * 4 + r)] =
+                p.m[static_cast<std::size_t>(0 + r)] * v0 +
+                p.m[static_cast<std::size_t>(4 + r)] * v1 +
+                p.m[static_cast<std::size_t>(8 + r)] * v2;
+        }
+    }
+    const float t0 = v.m[9], t1 = v.m[10], t2 = v.m[11];
+    for (int r = 0; r < 4; ++r) {
+        out.m[static_cast<std::size_t>(12 + r)] =
+            p.m[static_cast<std::size_t>(0 + r)] * t0 +
+            p.m[static_cast<std::size_t>(4 + r)] * t1 +
+            p.m[static_cast<std::size_t>(8 + r)] * t2 +
+            p.m[static_cast<std::size_t>(12 + r)];
+    }
+}
+
+void mul44_p3(const Matrix44 &m, const float in[3], float out[4]) {
+    const float x = in[0], y = in[1], z = in[2];
+    for (int i = 0; i < 4; ++i) {
+        out[i] = x * m.m[static_cast<std::size_t>(i)] + y * m.m[static_cast<std::size_t>(4 + i)] +
+                 z * m.m[static_cast<std::size_t>(8 + i)] + m.m[static_cast<std::size_t>(12 + i)];
+    }
+}
+
+inline std::uint16_t load_u16_raw(const std::uint8_t *p) noexcept {
+    std::uint16_t v;
+    std::memcpy(&v, p, 2);
+    return v;
+}
+
+inline std::uint32_t load_u32_raw(const std::uint8_t *p) noexcept {
+    std::uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+inline float load_f32_raw(const std::uint8_t *p) noexcept {
+    float v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
 bool compare(std::uint32_t func, int value, int ref) {
     switch (func & 7u) {
     case 0: return false;
@@ -352,10 +400,12 @@ void Ge::prepare_lighting() {
     s.reverse_normal = (regs_[kReverseNormal] & 1u) != 0;
     s.shininess = float24(regs_[kMaterialSpecularCoef]);
     s.separate = (regs_[kLightMode] & 1u) != 0;
+    s.any_light_on = false;
     for (unsigned i = 0; i < 4; ++i) {
         LightSetup::Light &l = s.lights[i];
         l.on = (regs_[kLightEnable0 + i] & 1u) != 0;
         if (!l.on) continue;
+        s.any_light_on = true;
         const std::uint32_t type = regs_[kLightType0 + i];
         l.kind = (type >> 8u) & 3u; // 0 directional, 1 point, 2 spot
         l.comp = type & 3u;         // 0 diffuse, 1 diffuse+specular, 2 powered diffuse
@@ -363,6 +413,15 @@ void Ge::prepare_lighting() {
             l.lp[c] = float24(regs_[kLightPos0 + i * 3 + c]);
             l.ld[c] = float24(regs_[kLightDir0 + i * 3 + c]);
             l.att[c] = float24(regs_[kLightAtt0 + i * 3 + c]);
+        }
+        const float dl = std::sqrt(l.ld[0] * l.ld[0] + l.ld[1] * l.ld[1] + l.ld[2] * l.ld[2]);
+        if (dl > 0.0f) {
+            const float inv_dl = 1.0f / dl;
+            l.ld_norm[0] = l.ld[0] * inv_dl;
+            l.ld_norm[1] = l.ld[1] * inv_dl;
+            l.ld_norm[2] = l.ld[2] * inv_dl;
+        } else {
+            l.ld_norm[0] = l.ld_norm[1] = l.ld_norm[2] = 0.0f;
         }
         l.cutoff = float24(regs_[kLightSpotCutoff0 + i]);
         l.spot_exp = float24(regs_[kLightSpotExp0 + i]);
@@ -376,65 +435,70 @@ void Ge::prepare_lighting() {
 }
 
 void Ge::light(const float wp[3], const float wn[3], Vertex &out, const DecodedVertex &in) const {
+    constexpr float kInv255 = 1.0f / 255.0f;
     const LightSetup &s = light_setup_;
-    float vc[4] = {in.color[0], in.color[1], in.color[2], in.color[3]};
     const std::uint32_t update = in.has_color ? s.update : 0u;
-    float ambient[4], diffuse[4], specular[4];
-    std::copy(s.ambient, s.ambient + 4, ambient);
-    std::copy(s.diffuse, s.diffuse + 4, diffuse);
-    std::copy(s.specular, s.specular + 4, specular);
+    const float *ambient = (update & 1u) != 0 ? in.color : s.ambient;
+    const float *diffuse = (update & 2u) != 0 ? in.color : s.diffuse;
+    const float *specular = (update & 4u) != 0 ? in.color : s.specular;
     const float *emissive = s.emissive, *global = s.global;
-    if ((update & 1u) != 0) std::copy(vc, vc + 4, ambient);
-    if ((update & 2u) != 0) std::copy(vc, vc + 4, diffuse);
-    if ((update & 4u) != 0) std::copy(vc, vc + 4, specular);
 
-    float r = emissive[0] + global[0] * ambient[0] / 255.0f;
-    float g = emissive[1] + global[1] * ambient[1] / 255.0f;
-    float b = emissive[2] + global[2] * ambient[2] / 255.0f;
+    float r = emissive[0] + global[0] * ambient[0] * kInv255;
+    float g = emissive[1] + global[1] * ambient[1] * kInv255;
+    float b = emissive[2] + global[2] * ambient[2] * kInv255;
     float sr = 0, sg = 0, sb = 0;
-    const float a = global[3] * ambient[3] / 255.0f;
-    float n[3] = {wn[0], wn[1], wn[2]};
-    const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    if (nl > 0) for (float &c : n) c /= nl;
-    if (s.reverse_normal) for (float &c : n) c = -c;
-    const float shininess = s.shininess;
+    const float a = global[3] * ambient[3] * kInv255;
+    if (s.any_light_on) {
+        float n[3] = {wn[0], wn[1], wn[2]};
+        const float nl2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        if (nl2 > 0.0f) {
+            const float inv_nl = (s.reverse_normal ? -1.0f : 1.0f) / std::sqrt(nl2);
+            n[0] *= inv_nl; n[1] *= inv_nl; n[2] *= inv_nl;
+        }
+        const float shininess = s.shininess;
 
-    for (unsigned i = 0; i < 4; ++i) {
-        const LightSetup::Light &l = s.lights[i];
-        if (!l.on) continue;
-        float L[3];
-        float attenuation = 1.0f;
-        if (l.kind == 0) {
-            std::copy(l.direction, l.direction + 3, L);
-        } else {
-            for (unsigned c = 0; c < 3; ++c) L[c] = l.lp[c] - wp[c];
-            const float d = std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
-            const float denom = l.att[0] + l.att[1] * d + l.att[2] * d * d;
-            attenuation = denom > 0 ? std::min(1.0f, 1.0f / denom) : 1.0f;
-            const float ll = std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
-            if (ll > 0) for (float &c : L) c /= ll;
-        }
-        if (l.kind == 2) {
-            const float *ld = l.ld;
-            const float dl = std::sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2]);
-            float spot = dl > 0 ? -(L[0] * ld[0] + L[1] * ld[1] + L[2] * ld[2]) / dl : 0.0f;
-            spot = spot >= l.cutoff ? std::pow(std::max(spot, 0.0f), l.spot_exp) : 0.0f;
-            attenuation *= spot;
-        }
-        const float *lac = l.lac, *ldc = l.ldc, *lsc = l.lsc;
-        float dot = std::max(0.0f, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
-        if (l.comp == 2) dot = std::pow(dot, shininess);
-        r += attenuation * (lac[0] * ambient[0] + ldc[0] * diffuse[0] * dot) / 255.0f;
-        g += attenuation * (lac[1] * ambient[1] + ldc[1] * diffuse[1] * dot) / 255.0f;
-        b += attenuation * (lac[2] * ambient[2] + ldc[2] * diffuse[2] * dot) / 255.0f;
-        if (l.comp == 1 && dot > 0) {
-            float h[3] = {L[0], L[1], L[2] + 1.0f};
-            const float hl = std::sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
-            const float sp = hl > 0 ? std::pow(std::max(0.0f, (n[0] * h[0] + n[1] * h[1] + n[2] * h[2]) / hl), shininess)
-                                    : 0.0f;
-            sr += attenuation * lsc[0] * specular[0] * sp / 255.0f;
-            sg += attenuation * lsc[1] * specular[1] * sp / 255.0f;
-            sb += attenuation * lsc[2] * specular[2] * sp / 255.0f;
+        for (unsigned i = 0; i < 4; ++i) {
+            const LightSetup::Light &l = s.lights[i];
+            if (!l.on) continue;
+            float L[3];
+            float attenuation = 1.0f;
+            if (l.kind == 0) {
+                L[0] = l.direction[0]; L[1] = l.direction[1]; L[2] = l.direction[2];
+            } else {
+                L[0] = l.lp[0] - wp[0];
+                L[1] = l.lp[1] - wp[1];
+                L[2] = l.lp[2] - wp[2];
+                const float d = std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+                const float denom = l.att[0] + l.att[1] * d + l.att[2] * d * d;
+                attenuation = denom > 0.0f ? std::min(1.0f, 1.0f / denom) : 1.0f;
+                if (d > 0.0f) {
+                    const float inv_d = 1.0f / d;
+                    L[0] *= inv_d; L[1] *= inv_d; L[2] *= inv_d;
+                }
+            }
+            if (l.kind == 2) {
+                const float *ld = l.ld_norm;
+                float spot = -(L[0] * ld[0] + L[1] * ld[1] + L[2] * ld[2]);
+                spot = spot >= l.cutoff ? std::pow(std::max(spot, 0.0f), l.spot_exp) : 0.0f;
+                attenuation *= spot;
+            }
+            const float *lac = l.lac, *ldc = l.ldc, *lsc = l.lsc;
+            float dot = std::max(0.0f, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
+            if (l.comp == 2) dot = std::pow(dot, shininess);
+            const float att_scale = attenuation * kInv255;
+            r += att_scale * (lac[0] * ambient[0] + ldc[0] * diffuse[0] * dot);
+            g += att_scale * (lac[1] * ambient[1] + ldc[1] * diffuse[1] * dot);
+            b += att_scale * (lac[2] * ambient[2] + ldc[2] * diffuse[2] * dot);
+            if (l.comp == 1 && dot > 0.0f) {
+                const float hx = L[0], hy = L[1], hz = L[2] + 1.0f;
+                const float hl = std::sqrt(hx * hx + hy * hy + hz * hz);
+                const float sp = hl > 0.0f ? std::pow(std::max(0.0f, (n[0] * hx + n[1] * hy + n[2] * hz) / hl), shininess)
+                                           : 0.0f;
+                const float sp_scale = att_scale * sp;
+                sr += sp_scale * lsc[0] * specular[0];
+                sg += sp_scale * lsc[1] * specular[1];
+                sb += sp_scale * lsc[2] * specular[2];
+            }
         }
     }
     if (!s.separate) {
@@ -584,53 +648,300 @@ void Ge::draw_primitive(std::uint32_t data) {
     static const bool timed = std::getenv("MHF_INTERP_LOG") != nullptr;
     const auto t_start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (!through && (regs_[kLightingEnable] & 1u) != 0) prepare_lighting(); // once per draw (see LightSetup)
+    const Layout layout = layout_for(vt);
+    const unsigned tc_fmt = vt & 3u, color_fmt = (vt >> 2u) & 7u, normal_fmt = (vt >> 5u) & 3u, pos_fmt = (vt >> 7u) & 3u;
+    const unsigned weight_fmt = (vt >> 9u) & 3u, weight_count = ((vt >> 14u) & 7u) + 1u;
+    const unsigned morphs = ((vt >> 18u) & 7u) + 1u;
+    const unsigned pf = pos_fmt != 0 ? pos_fmt : 3u;
+    const bool lighting = !through && (regs_[kLightingEnable] & 1u) != 0;
+    const bool fog_enable = !through && (regs_[kFogEnable] & 1u) != 0;
+    const std::uint32_t tex_map = regs_[kTexMapMode] & 3u;
+    const std::uint32_t tex_src = (regs_[kTexMapMode] >> 8u) & 3u;
+    const bool need_normal = lighting || (tex_map == 1u && tex_src >= 2u);
+    const float tex_su = float24(regs_[kTexScaleU]), tex_sv = float24(regs_[kTexScaleV]);
+    const float tex_ou = float24(regs_[kTexOffsetU]), tex_ov = float24(regs_[kTexOffsetV]);
+    const float fog1 = fog_enable ? float24(regs_[kFog1]) : 0.0f;
+    const float fog2 = fog_enable ? float24(regs_[kFog2]) : 0.0f;
+    float mat_col[4];
+    unpack(regs_[kMaterialAmbient] | (regs_[kMaterialAlpha] << 24u), mat_col);
+    Matrix44 vp{};
+    if (!through) mul44_m43(proj_, view_, vp);
+
+    const float vp_sx = float24(regs_[kViewportXScale]), vp_sy = float24(regs_[kViewportYScale]), vp_sz = float24(regs_[kViewportZScale]);
+    const float vp_cx = float24(regs_[kViewportXCenter]), vp_cy = float24(regs_[kViewportYCenter]), vp_cz = float24(regs_[kViewportZCenter]);
+    const float off_x = static_cast<float>(regs_[kOffsetX] & 0xFFFFu) / 16.0f;
+    const float off_y = static_cast<float>(regs_[kOffsetY] & 0xFFFFu) / 16.0f;
+    const float vp_cx_off = vp_cx - off_x;
+    const float vp_cy_off = vp_cy - off_y;
+
+    auto decode_and_transform = [&](std::uint32_t addr, const std::uint8_t *raw_v) -> Vertex {
+        DecodedVertex in{};
+        if (morphs == 1u && raw_v != nullptr) {
+            if (weight_fmt != 0u) {
+                const std::uint8_t *wp = raw_v + layout.weight_offset;
+                const unsigned n = std::min(weight_count, 8u);
+                if (weight_fmt == 1u) {
+                    for (unsigned k = 0; k < n; ++k) in.weights[k] = static_cast<float>(wp[k]) * (1.0f / 128.0f);
+                } else if (weight_fmt == 2u) {
+                    for (unsigned k = 0; k < n; ++k) in.weights[k] = static_cast<float>(load_u16_raw(wp + k * 2u)) * (1.0f / 32768.0f);
+                } else {
+                    for (unsigned k = 0; k < n; ++k) in.weights[k] = load_f32_raw(wp + k * 4u);
+                }
+            }
+            if (tc_fmt != 0u) {
+                const std::uint8_t *tp = raw_v + layout.tc_offset;
+                if (tc_fmt == 1u) {
+                    const float s = through ? 1.0f : (1.0f / 128.0f);
+                    in.uv[0] = static_cast<float>(tp[0]) * s;
+                    in.uv[1] = static_cast<float>(tp[1]) * s;
+                } else if (tc_fmt == 2u) {
+                    const float s = through ? 1.0f : (1.0f / 32768.0f);
+                    in.uv[0] = static_cast<float>(load_u16_raw(tp)) * s;
+                    in.uv[1] = static_cast<float>(load_u16_raw(tp + 2u)) * s;
+                } else {
+                    in.uv[0] = load_f32_raw(tp);
+                    in.uv[1] = load_f32_raw(tp + 4u);
+                }
+            }
+            if (color_fmt != 0u) {
+                const std::uint8_t *cp = raw_v + layout.color_offset;
+                if (color_fmt == 7u) unpack(load_u32_raw(cp), in.color);
+                else unpack(decode16(load_u16_raw(cp), color_fmt - 4u), in.color);
+                in.has_color = true;
+            }
+            if (normal_fmt != 0u && need_normal) {
+                const std::uint8_t *np = raw_v + layout.normal_offset;
+                if (normal_fmt == 1u) {
+                    for (unsigned k = 0; k < 3; ++k) in.normal[k] = static_cast<float>(static_cast<std::int8_t>(np[k])) * (1.0f / 128.0f);
+                } else if (normal_fmt == 2u) {
+                    for (unsigned k = 0; k < 3; ++k) in.normal[k] = static_cast<float>(static_cast<std::int16_t>(load_u16_raw(np + k * 2u))) * (1.0f / 32768.0f);
+                } else {
+                    for (unsigned k = 0; k < 3; ++k) in.normal[k] = load_f32_raw(np + k * 4u);
+                }
+                in.has_normal = true;
+            }
+            const std::uint8_t *pp = raw_v + layout.pos_offset;
+            if (pf == 1u) {
+                const float s = through ? 1.0f : (1.0f / 128.0f);
+                for (unsigned k = 0; k < 3; ++k) in.pos[k] = static_cast<float>(static_cast<std::int8_t>(pp[k])) * s;
+            } else if (pf == 2u) {
+                if (through) {
+                    in.pos[0] = static_cast<float>(static_cast<std::int16_t>(load_u16_raw(pp)));
+                    in.pos[1] = static_cast<float>(static_cast<std::int16_t>(load_u16_raw(pp + 2u)));
+                    in.pos[2] = static_cast<float>(load_u16_raw(pp + 4u));
+                } else {
+                    for (unsigned k = 0; k < 3; ++k) in.pos[k] = static_cast<float>(static_cast<std::int16_t>(load_u16_raw(pp + k * 2u))) * (1.0f / 32768.0f);
+                }
+            } else {
+                for (unsigned k = 0; k < 3; ++k) in.pos[k] = load_f32_raw(pp + k * 4u);
+            }
+        } else {
+            in = decode_vertex(addr);
+        }
+
+        Vertex out;
+        if (through) {
+            out.x = in.pos[0]; out.y = in.pos[1]; out.z = in.pos[2]; out.w = 1.0f;
+            out.u = in.uv[0]; out.v = in.uv[1];
+            if (in.has_color) {
+                out.r = in.color[0]; out.g = in.color[1]; out.b = in.color[2]; out.a = in.color[3];
+            } else {
+                out.r = mat_col[0]; out.g = mat_col[1]; out.b = mat_col[2]; out.a = mat_col[3];
+            }
+            out.source = addr;
+            return out;
+        }
+
+        float model[3] = {in.pos[0], in.pos[1], in.pos[2]};
+        float normal[3] = {in.normal[0], in.normal[1], in.normal[2]};
+        if (weight_fmt != 0u) {
+            float p[3] = {0.0f, 0.0f, 0.0f}, nn[3] = {0.0f, 0.0f, 0.0f};
+            for (unsigned b = 0; b < weight_count; ++b) {
+                const float w = in.weights[b];
+                if (w == 0.0f) continue;
+                float tp[3];
+                mul43(bones_[b], in.pos, tp);
+                p[0] += tp[0] * w; p[1] += tp[1] * w; p[2] += tp[2] * w;
+                if (need_normal) {
+                    float tn[3];
+                    mul43(bones_[b], in.normal, tn, 0.0f);
+                    nn[0] += tn[0] * w; nn[1] += tn[1] * w; nn[2] += tn[2] * w;
+                }
+            }
+            model[0] = p[0]; model[1] = p[1]; model[2] = p[2];
+            if (need_normal) { normal[0] = nn[0]; normal[1] = nn[1]; normal[2] = nn[2]; }
+        }
+
+        float world[3], clip[4];
+        mul43(world_, model, world);
+        mul44_p3(vp, world, clip);
+        out.x = clip[0]; out.y = clip[1]; out.z = clip[2]; out.w = clip[3];
+        out.world[0] = world[0]; out.world[1] = world[1]; out.world[2] = world[2];
+        out.has_world = true;
+
+        if (tex_map == 1u) {
+            float src[3] = {model[0], model[1], model[2]};
+            if (tex_src == 1u) { src[0] = in.uv[0]; src[1] = in.uv[1]; src[2] = 0.0f; }
+            else if (tex_src >= 2u) { src[0] = in.normal[0]; src[1] = in.normal[1]; src[2] = in.normal[2]; }
+            float t[3];
+            mul43(texgen_, src, t);
+            out.u = t[2] != 0.0f ? t[0] / t[2] : t[0];
+            out.v = t[2] != 0.0f ? t[1] / t[2] : t[1];
+        } else {
+            out.u = in.uv[0] * tex_su + tex_ou;
+            out.v = in.uv[1] * tex_sv + tex_ov;
+        }
+
+        if (lighting) {
+            float wn[3];
+            mul43(world_, normal, wn, 0.0f);
+            light(world, wn, out, in);
+        } else if (in.has_color) {
+            out.r = in.color[0]; out.g = in.color[1]; out.b = in.color[2]; out.a = in.color[3];
+        } else {
+            out.r = mat_col[0]; out.g = mat_col[1]; out.b = mat_col[2]; out.a = mat_col[3];
+        }
+        if (fog_enable) {
+            const float vz = world[0] * view_.m[2] + world[1] * view_.m[5] + world[2] * view_.m[8] + view_.m[11];
+            out.fog = std::clamp((vz + fog1) * fog2, 0.0f, 1.0f);
+        }
+        out.source = addr;
+        return out;
+    };
+
     std::vector<Vertex> &verts = verts_;
-    verts.clear();
-    verts.reserve(count);
-    for (unsigned i = 0; i < count; ++i) {
-        std::uint32_t index = i;
-        if (index_format == 1) index = rd8(iaddr + i);
-        else if (index_format == 2) index = rd16(iaddr + i * 2u);
-        else if (index_format == 3) index = rd32(iaddr + i * 4u);
-        verts.push_back(transform(decode_vertex(vaddr + index * vsize)));
-        verts.back().source = vaddr + index * vsize;
+    verts.resize(count);
+    if (index_format == 0u) {
+        const std::uint8_t *vbase = (morphs == 1u && count > 0u) ? host(vaddr, count * vsize) : nullptr;
+        for (unsigned i = 0; i < count; ++i) {
+            const std::uint32_t va = vaddr + i * vsize;
+            verts[i] = decode_and_transform(va, vbase != nullptr ? vbase + i * vsize : nullptr);
+        }
+    } else {
+        const std::uint32_t idx_bytes = index_format == 1u ? 1u : (index_format == 2u ? 2u : 4u);
+        const std::uint8_t *ibase = count > 0u ? host(iaddr, count * idx_bytes) : nullptr;
+        if (count >= 6u) {
+            struct VCacheEntry { std::uint32_t idx{0xFFFFFFFFu}; Vertex v; };
+            std::array<VCacheEntry, 64> vcache{};
+            for (unsigned i = 0; i < count; ++i) {
+                std::uint32_t index = 0u;
+                if (ibase != nullptr) {
+                    if (index_format == 1u) index = ibase[i];
+                    else if (index_format == 2u) index = load_u16_raw(ibase + i * 2u);
+                    else index = load_u32_raw(ibase + i * 4u);
+                } else {
+                    if (index_format == 1u) index = rd8(iaddr + i);
+                    else if (index_format == 2u) index = rd16(iaddr + i * 2u);
+                    else index = rd32(iaddr + i * 4u);
+                }
+                VCacheEntry &ce = vcache[index & 63u];
+                if (ce.idx == index) {
+                    verts[i] = ce.v;
+                } else {
+                    const std::uint32_t va = vaddr + index * vsize;
+                    const std::uint8_t *vp_ptr = morphs == 1u ? host(va, vsize) : nullptr;
+                    ce.v = decode_and_transform(va, vp_ptr);
+                    ce.idx = index;
+                    verts[i] = ce.v;
+                }
+            }
+        } else {
+            for (unsigned i = 0; i < count; ++i) {
+                std::uint32_t index = 0u;
+                if (ibase != nullptr) {
+                    if (index_format == 1u) index = ibase[i];
+                    else if (index_format == 2u) index = load_u16_raw(ibase + i * 2u);
+                    else index = load_u32_raw(ibase + i * 4u);
+                } else {
+                    if (index_format == 1u) index = rd8(iaddr + i);
+                    else if (index_format == 2u) index = rd16(iaddr + i * 2u);
+                    else index = rd32(iaddr + i * 4u);
+                }
+                const std::uint32_t va = vaddr + index * vsize;
+                const std::uint8_t *vp_ptr = morphs == 1u ? host(va, vsize) : nullptr;
+                verts[i] = decode_and_transform(va, vp_ptr);
+            }
+        }
     }
     const auto t_vertices = timed ? std::chrono::steady_clock::now() : t_start;
     // The vertex (or index) pointer advances past what was consumed.
     if (index_format == 0) regs_[kVaddr] = vaddr + count * vsize;
     else regs_[kIaddr] = iaddr + count * (index_format == 1 ? 1u : index_format == 2 ? 2u : 4u);
 
-    auto tri = [&](const Vertex &a, const Vertex &b, const Vertex &c) {
-        if (through) draw_triangle_screen(a, b, c);
-        else draw_triangle(a, b, c);
+    auto fast_to_screen = [&](const Vertex &c) -> Vertex {
+        Vertex s = c;
+        const float inv_w = c.w != 0.0f ? 1.0f / c.w : 1.0f;
+        s.x = c.x * inv_w * vp_sx + vp_cx_off;
+        s.y = c.y * inv_w * vp_sy + vp_cy_off;
+        s.z = c.z * inv_w * vp_sz + vp_cz;
+        s.w = inv_w;
+        return s;
     };
+
+    const bool tri_prim = !through && (type == 3u || type == 4u || type == 5u);
+    if (tri_prim) {
+        screen_verts_.resize(count);
+        screen_flags_.resize(count);
+        for (unsigned i = 0; i < count; ++i) {
+            const Vertex &v = verts[i];
+            if (v.z > -v.w && v.w > 0.0f) {
+                Vertex sv = fast_to_screen(v);
+                const float sx = sv.x + off_x, sy = sv.y + off_y;
+                if (sx >= 0.0f && sx < 4096.0f && sy >= 0.0f && sy < 4096.0f) {
+                    screen_verts_[i] = sv;
+                    screen_flags_[i] = 1u;
+                } else {
+                    screen_flags_[i] = 2u;
+                }
+            } else {
+                screen_flags_[i] = 0u;
+            }
+        }
+    }
+
+    auto emit_tri_idx = [&](unsigned i0, unsigned i1, unsigned i2) {
+        if (through) {
+            draw_triangle_screen(verts[i0], verts[i1], verts[i2]);
+            return;
+        }
+        const std::uint8_t f0 = screen_flags_[i0], f1 = screen_flags_[i1], f2 = screen_flags_[i2];
+        if ((f0 & f1 & f2) == 1u) {
+            if (backend_ != nullptr) backend_->triangle_unclipped(*this, verts[i0], verts[i1], verts[i2]);
+            draw_triangle_screen(screen_verts_[i0], screen_verts_[i1], screen_verts_[i2]);
+        } else if (f0 == 2u || f1 == 2u || f2 == 2u) {
+            if (backend_ != nullptr) backend_->triangle_unclipped(*this, verts[i0], verts[i1], verts[i2]);
+        } else {
+            draw_triangle(verts[i0], verts[i1], verts[i2]);
+        }
+    };
+
     switch (type) {
     case 0:
-        for (const auto &v : verts) draw_point(through ? v : to_screen(v));
+        for (const auto &v : verts) draw_point(through ? v : fast_to_screen(v));
         break;
     case 1:
         for (unsigned i = 0; i + 1 < count; i += 2)
-            draw_line(through ? verts[i] : to_screen(verts[i]), through ? verts[i + 1] : to_screen(verts[i + 1]));
+            draw_line(through ? verts[i] : fast_to_screen(verts[i]), through ? verts[i + 1] : fast_to_screen(verts[i + 1]));
         break;
     case 2:
         for (unsigned i = 0; i + 1 < count; ++i)
-            draw_line(through ? verts[i] : to_screen(verts[i]), through ? verts[i + 1] : to_screen(verts[i + 1]));
+            draw_line(through ? verts[i] : fast_to_screen(verts[i]), through ? verts[i + 1] : fast_to_screen(verts[i + 1]));
         break;
     case 3:
-        for (unsigned i = 0; i + 2 < count; i += 3) tri(verts[i], verts[i + 1], verts[i + 2]);
+        for (unsigned i = 0; i + 2 < count; i += 3) emit_tri_idx(i, i + 1, i + 2);
         break;
     case 4:
         for (unsigned i = 0; i + 2 < count; ++i) {
-            if ((i & 1u) == 0) tri(verts[i], verts[i + 1], verts[i + 2]);
-            else tri(verts[i + 1], verts[i], verts[i + 2]);
+            if ((i & 1u) == 0) emit_tri_idx(i, i + 1, i + 2);
+            else emit_tri_idx(i + 1, i, i + 2);
         }
         break;
     case 5:
-        for (unsigned i = 1; i + 1 < count; ++i) tri(verts[0], verts[i], verts[i + 1]);
+        for (unsigned i = 1; i + 1 < count; ++i) emit_tri_idx(0, i, i + 1);
         break;
     case 6:
         for (unsigned i = 0; i + 1 < count; i += 2)
-            draw_sprite(through ? verts[i] : to_screen(verts[i]), through ? verts[i + 1] : to_screen(verts[i + 1]));
+            draw_sprite(through ? verts[i] : fast_to_screen(verts[i]), through ? verts[i + 1] : fast_to_screen(verts[i + 1]));
         break;
     default:
         break;
@@ -1152,6 +1463,111 @@ Ge::TextureInfo Ge::texture_info() const {
 
 void Ge::decode_texture(std::uint32_t *out) const {
     const TextureInfo t = texture_info();
+    const std::uint8_t *base = host(t.address, t.bytes);
+    static constexpr std::uint32_t bits_for[6] = {16, 16, 16, 32, 4, 8};
+    const std::uint32_t bits = t.format <= 5u ? bits_for[t.format] : 0u;
+    const std::uint32_t row_bytes = t.stride * bits / 8u;
+    const bool swizzle_ok = !t.swizzled || (row_bytes >= 16u && (row_bytes & 15u) == 0u);
+    if (base != nullptr && t.stride >= t.width && t.format <= 5u && swizzle_ok) {
+        const std::uint32_t blocks_per_row = std::max(1u, row_bytes / 16u);
+
+        if (t.format == 4u) {
+            std::uint32_t lut[16];
+            for (std::uint32_t i = 0; i < 16u; ++i) lut[i] = clut_lookup(i);
+            const std::uint32_t width_bytes = (t.width + 1u) / 2u;
+            if (!t.swizzled) {
+                for (std::uint32_t y = 0; y < t.height; ++y) {
+                    const std::uint8_t *src = base + y * row_bytes;
+                    std::uint32_t *dst = out + y * t.width;
+                    std::uint32_t x = 0;
+                    for (std::uint32_t xb = 0; xb < width_bytes; ++xb) {
+                        const std::uint8_t b = src[xb];
+                        dst[x++] = lut[b & 0xFu];
+                        if (x < t.width) dst[x++] = lut[b >> 4u];
+                    }
+                }
+            } else {
+                for (std::uint32_t y = 0; y < t.height; ++y) {
+                    const std::uint32_t tile_row = (y >> 3u) * blocks_per_row * 128u + (y & 7u) * 16u;
+                    std::uint32_t *dst = out + y * t.width;
+                    std::uint32_t x = 0;
+                    for (std::uint32_t xb = 0; xb < width_bytes; ) {
+                        const std::uint8_t *tile = base + tile_row + (xb >> 4u) * 128u;
+                        const std::uint32_t chunk = std::min(16u, width_bytes - xb);
+                        for (std::uint32_t k = 0; k < chunk; ++k) {
+                            const std::uint8_t b = tile[k];
+                            dst[x++] = lut[b & 0xFu];
+                            if (x < t.width) dst[x++] = lut[b >> 4u];
+                        }
+                        xb += chunk;
+                    }
+                }
+            }
+            return;
+        }
+        if (t.format == 5u) {
+            std::uint32_t lut[256];
+            for (std::uint32_t i = 0; i < 256u; ++i) lut[i] = clut_lookup(i);
+            if (!t.swizzled) {
+                for (std::uint32_t y = 0; y < t.height; ++y) {
+                    const std::uint8_t *src = base + y * row_bytes;
+                    std::uint32_t *dst = out + y * t.width;
+                    for (std::uint32_t x = 0; x < t.width; ++x) dst[x] = lut[src[x]];
+                }
+            } else {
+                for (std::uint32_t y = 0; y < t.height; ++y) {
+                    const std::uint32_t tile_row = (y >> 3u) * blocks_per_row * 128u + (y & 7u) * 16u;
+                    std::uint32_t *dst = out + y * t.width;
+                    for (std::uint32_t x = 0; x < t.width; ) {
+                        const std::uint8_t *tile = base + tile_row + (x >> 4u) * 128u;
+                        const std::uint32_t chunk = std::min(16u, t.width - x);
+                        for (std::uint32_t k = 0; k < chunk; ++k) dst[x + k] = lut[tile[k]];
+                        x += chunk;
+                    }
+                }
+            }
+            return;
+        }
+        if (t.format == 3u) {
+            if (!t.swizzled) {
+                for (std::uint32_t y = 0; y < t.height; ++y) {
+                    std::memcpy(out + y * t.width, base + y * row_bytes, t.width * 4u);
+                }
+            } else {
+                for (std::uint32_t y = 0; y < t.height; ++y) {
+                    const std::uint32_t tile_row = (y >> 3u) * blocks_per_row * 128u + (y & 7u) * 16u;
+                    std::uint32_t *dst = out + y * t.width;
+                    for (std::uint32_t x = 0; x < t.width; ) {
+                        const std::uint8_t *tile = base + tile_row + ((x * 4u) >> 4u) * 128u;
+                        const std::uint32_t chunk = std::min(4u, t.width - x);
+                        std::memcpy(dst + x, tile, chunk * 4u);
+                        x += chunk;
+                    }
+                }
+            }
+            return;
+        }
+        // Formats 0, 1, 2 (16-bit 5650, 5551, 4444).
+        if (!t.swizzled) {
+            for (std::uint32_t y = 0; y < t.height; ++y) {
+                const std::uint8_t *src = base + y * row_bytes;
+                std::uint32_t *dst = out + y * t.width;
+                for (std::uint32_t x = 0; x < t.width; ++x) dst[x] = decode16(load_u16_raw(src + x * 2u), t.format);
+            }
+        } else {
+            for (std::uint32_t y = 0; y < t.height; ++y) {
+                const std::uint32_t tile_row = (y >> 3u) * blocks_per_row * 128u + (y & 7u) * 16u;
+                std::uint32_t *dst = out + y * t.width;
+                for (std::uint32_t x = 0; x < t.width; ) {
+                    const std::uint8_t *tile = base + tile_row + ((x * 2u) >> 4u) * 128u;
+                    const std::uint32_t chunk = std::min(8u, t.width - x);
+                    for (std::uint32_t k = 0; k < chunk; ++k) dst[x + k] = decode16(load_u16_raw(tile + k * 2u), t.format);
+                    x += chunk;
+                }
+            }
+        }
+        return;
+    }
     for (std::uint32_t y = 0; y < t.height; ++y) {
         for (std::uint32_t x = 0; x < t.width; ++x) {
             out[y * t.width + x] = fetch_texel(0, static_cast<int>(x), static_cast<int>(y));
@@ -1172,7 +1588,7 @@ std::uint64_t Ge::palette_hash() const {
     return palette_hash_[0];
 }
 
-std::uint64_t Ge::texture_hash(std::uint64_t *texels) const {
+std::uint64_t Ge::texture_hash(std::uint64_t *texels, bool include_clut) const {
     const TextureInfo t = texture_info();
     // FNV-1a over 64-bit words: fast and good enough to tell textures apart.
     std::uint64_t h = 0xCBF29CE484222325ull;
@@ -1193,7 +1609,7 @@ std::uint64_t Ge::texture_hash(std::uint64_t *texels) const {
         for (; i < t.bytes; ++i) mix(p[i]);
     }
     if (texels != nullptr) *texels = h;
-    if (t.format >= 4u && t.format <= 7u) {
+    if (include_clut && t.format >= 4u && t.format <= 7u) {
         mix(regs_[kClutFormat]);
         for (const std::uint32_t c : clut_) mix(c);
     }

@@ -441,12 +441,7 @@ void AdhocctlGetParameter(Runtime &rt, Context &ctx) {
     ret(ctx, 0);
 }
 
-// ------------------------------------------------------------------ sceAtrac3plus / sceMpeg extras
-
-void AtracGetContextAddress(Runtime &, Context &ctx) {
-    // _sceAtracGetContextAddress(int atracID): return 0 when no guest SceAtracContext buffer is exposed.
-    ret(ctx, 0);
-}
+// ------------------------------------------------------------------ sceMpeg extras
 
 void MpegRingbufferQueryPackNum(Runtime &, Context &ctx) {
     // Matches hle_mpeg.cpp: media::kPackSize (2048) + kRingbufferPacketOverhead (104) = 2152 bytes per pack.
@@ -474,7 +469,6 @@ const HleFunction kExtraFunctions[] = {
 
     // sceAtrac3plus
     {"sceAtrac3plus", 0x132F1ECAu, "sceAtracReinit", &RetZero},
-    {"sceAtrac3plus", 0x231FC6B7u, "_sceAtracGetContextAddress", &AtracGetContextAddress},
 
     // sceMpeg
     {"sceMpeg", 0x4571CC64u, "sceMpegAvcDecodeFlush", &MpegAvcDecodeFlush},

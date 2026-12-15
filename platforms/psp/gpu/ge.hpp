@@ -76,7 +76,7 @@ public:
     void decode_texture(std::uint32_t *out) const;
     // Hash of the texture bytes, and of the palette for indexed formats; changes when the texture would look different.
     // `texels` (optional) gets the hash of its bytes alone, without the palette.
-    [[nodiscard]] std::uint64_t texture_hash(std::uint64_t *texels = nullptr) const;
+    [[nodiscard]] std::uint64_t texture_hash(std::uint64_t *texels = nullptr, bool include_clut = true) const;
     // A hash of the colours the palette gives a 4-bit or 8-bit texture (0 for any other): what tells apart the same texture
     // drawn with several palettes.
     [[nodiscard]] std::uint64_t palette_hash() const;
@@ -122,12 +122,12 @@ private:
     struct LightSetup {
         float ambient[4]{}, diffuse[4]{}, specular[4]{}, emissive[4]{}, global[4]{};
         std::uint32_t update{};
-        bool reverse_normal{}, separate{};
+        bool reverse_normal{}, separate{}, any_light_on{};
         float shininess{};
         struct Light {
             bool on{};
             unsigned kind{}, comp{};
-            float lp[3]{}, ld[3]{}, att[3]{}, cutoff{}, spot_exp{};
+            float lp[3]{}, ld[3]{}, ld_norm[3]{}, att[3]{}, cutoff{}, spot_exp{};
             float lac[4]{}, ldc[4]{}, lsc[4]{};
             float direction[3]{}; // a directional light's L, normalized
         } lights[4];
@@ -210,6 +210,8 @@ private:
     std::vector<std::uint32_t> call_stack_;
     std::array<std::uint32_t, 256> clut_{};
     std::vector<Vertex> verts_; // draw_primitive's vertices, kept between draws so that a draw allocates nothing
+    std::vector<Vertex> screen_verts_;
+    std::vector<std::uint8_t> screen_flags_;
     Stats stats_;
 };
 

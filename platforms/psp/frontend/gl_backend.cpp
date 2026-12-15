@@ -656,10 +656,10 @@ public:
     // The game's own round shadows under hunters and monsters: over the ground without writing the depth, always the same dark
     // grey, and nothing else that dark was drawn with this alpha test.
     bool hidden_round_shadow_rule(const gpu::Ge &ge, const gpu::Vertex &a) {
+        if (live_ == nullptr || !live_->shadow.load(std::memory_order_relaxed)) return false;
         if ((ge.reg(kZWriteDisable) & 1u) == 0 || ge.reg(kBlendMode) != 0x32u || a.a < 250.0f || ge.reg(kAlphaTest) != 0x00FF0006u) return false;
         const auto dark_grey = [](float value) { return value >= 15.0f && value <= 35.0f; };
-        if (!dark_grey(a.r) || !dark_grey(a.g) || !dark_grey(a.b)) return false;
-        return live_ != nullptr && live_->shadow.load(std::memory_order_relaxed);
+        return dark_grey(a.r) && dark_grey(a.g) && dark_grey(a.b);
     }
 
     void triangle(const gpu::Ge &ge, const gpu::Vertex &a, const gpu::Vertex &b, const gpu::Vertex &c) override {
@@ -1596,11 +1596,7 @@ bool GlBackend::init() {
 #if defined(__ANDROID__)
     bound_surface_ = SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_ANDROID_SURFACE_POINTER, nullptr);
 #endif
-#if defined(__ANDROID__)
-    SDL_GL_SetSwapInterval(factor_ == 1 ? 1 : 0);
-#else
     SDL_GL_SetSwapInterval(0); // pacing comes from the emulated vblank
-#endif
     if (!gl_.load()) return false;
     std::fprintf(stderr, "[gl] %s, %s, internal resolution %dx%d\n",
                  reinterpret_cast<const char *>(gl_.GetString(GL_RENDERER)),
@@ -1952,10 +1948,10 @@ GLuint GlBackend::texture_for(const gpu::Ge &ge, float uv_xform[4]) {
     }
     CachedTexture &t = textures_[key];
     t.last_use = frame_;
-    const bool stale = t.texture == 0 || t.checked_frame != frame_ || (indexed && t.checked_clut != ge.clut_generation());
+    const bool stale = t.texture == 0 || t.checked_frame != frame_ || (indexed && palette == 0 && t.checked_clut != ge.clut_generation());
     if (stale) {
         std::uint64_t texels = 0;
-        const std::uint64_t hash = ge.texture_hash(&texels);
+        const std::uint64_t hash = ge.texture_hash(&texels, palette == 0 || pack_on_);
         // The palette is in the key: only the bytes can have changed. (A pack's images can go by the rest of the palette's
         // memory too, which is in the hash.)
         const bool changed = palette != 0 && !pack_on_ ? texels != t.texels : hash != t.hash;
@@ -5680,7 +5676,12 @@ void GlBackend::copy_shown_to_vram(RenderTarget *shown) {
     }
     // Each framebuffer is copied at most every fourth flip. Counting flips instead would copy only one framebuffer of a
     // double-buffered game (they take turns), and the game would read the other one black.
-    if (shown == nullptr || (shown->copied != 0 && frame_ + 1 - shown->copied < 4)) return;
+#if defined(__ANDROID__)
+    constexpr std::uint64_t kReadbackEveryFlips = 16;
+#else
+    constexpr std::uint64_t kReadbackEveryFlips = 4;
+#endif
+    if (shown == nullptr || (shown->copied != 0 && frame_ + 1 - shown->copied < kReadbackEveryFlips)) return;
     shown->copied = frame_ + 1;
     if (readback_fbo_ == 0) {
         gl_.GenTextures(1, &readback_texture_);
@@ -5729,7 +5730,7 @@ void GlBackend::show(GLuint texture, float uv_max_x, float uv_max_y, bool interp
     if (surface != nullptr && surface != bound_surface_) {
         SDL_GL_MakeCurrent(window_, nullptr); // SDL skips making current what it thinks is current already
         SDL_GL_MakeCurrent(window_, context_);
-        SDL_GL_SetSwapInterval(factor_ == 1 ? 1 : 0); // the interval belongs to the surface
+        SDL_GL_SetSwapInterval(0); // the interval belongs to the surface
         bound_surface_ = surface;
     }
 #endif
@@ -7321,9 +7322,6 @@ void GlBackend::apply_live_fps() {
     interpolate_ = factor > 1;
     previous_valid_ = false;
     previous_.clear();
-#if defined(__ANDROID__)
-    SDL_GL_SetSwapInterval(factor_ == 1 ? 1 : 0);
-#endif
     std::fprintf(stderr, "[gl] frame rate now %d fps\n", factor_ * 30);
 }
 

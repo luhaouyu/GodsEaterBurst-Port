@@ -11,6 +11,7 @@
 // Streaming (sceAtracAddStreamData) is not supported yet: the data must be entirely in memory.
 
 #include "hle.hpp"
+#include "kernel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -232,6 +233,8 @@ public:
         return count;
     }
 
+    bool is_plus() const noexcept { return plus_; }
+
 private:
     // Raw decoder output sample `raw` (counted from the first frame of the data chunk).
     void sample(int raw, std::int16_t &left, std::int16_t &right) {
@@ -315,6 +318,56 @@ private:
 };
 
 std::array<std::unique_ptr<Track>, kMaxIds> g_tracks;
+std::uint32_t g_context_pool_addr = 0u;
+const Runtime *g_context_pool_rt = nullptr;
+constexpr std::uint32_t kAtracContextSize = 256u;
+
+std::uint32_t ensure_atrac_context_pool(Runtime &rt) {
+    if (g_context_pool_rt != &rt || g_context_pool_addr == 0u) {
+        g_context_pool_addr = 0u;
+        g_context_pool_rt = &rt;
+        const std::uint32_t total = static_cast<std::uint32_t>(kMaxIds + 1) * kAtracContextSize;
+        if (const auto blk = rt.kernel().sysmem().allocate(1, "sceAtracContext", SysMem::Placement::Low, total)) {
+            g_context_pool_addr = blk->address;
+            rt.memory().zero(g_context_pool_addr, total);
+        }
+    }
+    return g_context_pool_addr;
+}
+
+void init_atrac_context(Runtime &rt, int id, const Track &t) {
+    const std::uint32_t pool = ensure_atrac_context_pool(rt);
+    if (pool == 0u || id < 0 || id >= kMaxIds) return;
+    const std::uint32_t addr = pool + static_cast<std::uint32_t>(id) * kAtracContextSize;
+    auto &mem = rt.memory();
+    mem.zero(addr, kAtracContextSize);
+    mem.store32(addr + 140u, 0u);
+    mem.store8(addr + 149u, 2u);  // ATRAC_STATUS_ALL_DATA_LOADED
+    mem.store8(addr + 151u, 1u);  // active channel/type flag checked by sceSasSetVoiceATRAC3
+    mem.store16(addr + 154u, t.is_plus() ? 0x1000u : 0x1001u); // PSP_MODE_AT_3_PLUS / PSP_MODE_AT_3
+}
+
+void clear_atrac_context(Runtime &rt, int id) {
+    if (g_context_pool_rt != &rt || g_context_pool_addr == 0u || id < 0 || id >= kMaxIds) return;
+    rt.memory().zero(g_context_pool_addr + static_cast<std::uint32_t>(id) * kAtracContextSize, kAtracContextSize);
+}
+
+// _sceAtracGetContextAddress(int atracID)
+void AtracGetContextAddress(Runtime &rt, Context &ctx) {
+    const std::uint32_t pool = ensure_atrac_context_pool(rt);
+    if (pool == 0u) {
+        ret(ctx, 0u);
+        return;
+    }
+    const int id = sarg(ctx, 0);
+    if (id >= 0 && id < kMaxIds && g_tracks[static_cast<std::size_t>(id)]) {
+        ret(ctx, pool + static_cast<std::uint32_t>(id) * kAtracContextSize);
+        return;
+    }
+    // Return a permanently zeroed dummy context so MIPS delay-slot loads (e.g. lb $s2, 149($v0)
+    // in sceSasSetVoiceATRAC3) never fault on 0x00000095 while callers still see state == 0.
+    ret(ctx, pool + static_cast<std::uint32_t>(kMaxIds) * kAtracContextSize);
+}
 
 Track *track(Context &ctx) {
     const int id = sarg(ctx, 0);
@@ -346,16 +399,18 @@ void AtracSetDataAndGetID(Runtime &rt, Context &ctx) {
         ret(ctx, error);
         return;
     }
+    init_atrac_context(rt, id, *t);
     g_tracks[static_cast<std::size_t>(id)] = std::move(t);
     ret(ctx, static_cast<std::uint32_t>(id));
 }
 
-void AtracReleaseAtracID(Runtime &, Context &ctx) {
+void AtracReleaseAtracID(Runtime &rt, Context &ctx) {
     const int id = sarg(ctx, 0);
     if (id < 0 || id >= kMaxIds || !g_tracks[static_cast<std::size_t>(id)]) {
         ret(ctx, kErrorBadAtracId);
         return;
     }
+    clear_atrac_context(rt, id);
     g_tracks[static_cast<std::size_t>(id)].reset();
     ret(ctx, 0);
 }
@@ -515,6 +570,7 @@ const HleFunction kFunctions[] = {
     {"sceAtrac3plus", 0x5D268707u, "sceAtracGetStreamDataInfo", &AtracGetStreamDataInfo},
     {"sceAtrac3plus", 0x2DD3E298u, "sceAtracGetBufferInfoForResetting", &AtracGetBufferInfoForResetting},
     {"sceAtrac3plus", 0x644E5607u, "sceAtracResetPlayPosition", &AtracResetPlayPosition},
+    {"sceAtrac3plus", 0x231FC6B7u, "_sceAtracGetContextAddress", &AtracGetContextAddress},
 };
 
 } // namespace
