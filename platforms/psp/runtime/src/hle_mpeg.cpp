@@ -54,7 +54,7 @@ constexpr std::uint32_t kRingbufferPacketOverhead = 104u;
 constexpr std::uint32_t kAtracEsSize = 2112u;
 constexpr std::uint32_t kAtracOutputSize = 8192u;
 // PSMF header fields.
-constexpr std::uint32_t kPsmfMagic = 0x464D5350u; // "PSMF"
+constexpr std::uint32_t kPsmfMagic = 0x50534D46u; // "PSMF" (big-endian, matching load_be32)
 constexpr std::uint32_t kPsmfStreamOffset = 0x08u;
 constexpr std::uint32_t kPsmfStreamSize = 0x0Cu;
 // A guest call from inside an HLE function returns here; nothing is ever executed at this address.
