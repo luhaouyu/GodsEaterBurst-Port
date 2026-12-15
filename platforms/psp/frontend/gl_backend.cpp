@@ -64,7 +64,7 @@ enum Reg : std::uint32_t {
     kClutAddrUpper = 0xB1, kTexSize0 = 0xB8, kTexMode = 0xC2, kTexFormat = 0xC3, kClutFormat = 0xC5,
     kTexFilter = 0xC6, kTexWrap = 0xC7, kTexFunc = 0xC9, kTexEnvColor = 0xCA, kFogColor = 0xCF,
     kFramebufPixFormat = 0xD2, kClearMode = 0xD3, kScissor1 = 0xD4, kScissor2 = 0xD5, kMinZ = 0xD6, kMaxZ = 0xD7,
-    kAlphaTest = 0xDB, kZTest = 0xDE, kBlendMode = 0xDF, kBlendFixedA = 0xE0, kBlendFixedB = 0xE1,
+    kAlphaTest = 0xDB, kStencilTest = 0xDC, kStencilOp = 0xDD, kZTest = 0xDE, kBlendMode = 0xDF, kBlendFixedA = 0xE0, kBlendFixedB = 0xE1,
     kZWriteDisable = 0xE7, kMaskRgb = 0xE8, kMaskAlpha = 0xE9, kViewportXScale = 0x42, kViewportYScale = 0x43,
     kViewportZScale = 0x44, kViewportXCenter = 0x45, kViewportYCenter = 0x46, kViewportZCenter = 0x47, kOffsetX = 0x4C,
     kOffsetY = 0x4D,
@@ -75,13 +75,25 @@ enum Reg : std::uint32_t {
 // header has them).
 constexpr GLenum kGlTextureMaxAnisotropy = 0x84FE;
 constexpr GLenum kGlMaxTextureMaxAnisotropy = 0x84FF;
+#ifndef GL_DEPTH24_STENCIL8
+#define GL_DEPTH24_STENCIL8 0x88F0
+#endif
+#ifndef GL_DEPTH_STENCIL
+#define GL_DEPTH_STENCIL 0x84F9
+#endif
+#ifndef GL_UNSIGNED_INT_24_8
+#define GL_UNSIGNED_INT_24_8 0x84FA
+#endif
+#ifndef GL_DEPTH_STENCIL_ATTACHMENT
+#define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
+#endif
 
-constexpr std::array<std::uint32_t, 36> kStateRegs = {
+constexpr std::array<std::uint32_t, 38> kStateRegs = {
     kVertexType, kTextureMapEnable, kFogEnable, kAlphaBlendEnable, kAlphaTestEnable, kZTestEnable,
     kStencilTestEnable, kShadeMode, kFramebufPtr, kFramebufWidth, kTexAddr0, kTexBufWidth0, kClutAddr,
     kClutAddrUpper, kTexSize0, kTexMode, kTexFormat, kClutFormat, kTexFilter, kTexWrap, kTexFunc, kTexEnvColor,
-    kFogColor, kFramebufPixFormat, kClearMode, kScissor1, kScissor2, kMinZ, kMaxZ, kAlphaTest, kZTest, kBlendMode,
-    kBlendFixedA, kBlendFixedB, kZWriteDisable, kMaskRgb,
+    kFogColor, kFramebufPixFormat, kClearMode, kScissor1, kScissor2, kMinZ, kMaxZ, kAlphaTest, kStencilTest,
+    kStencilOp, kZTest, kBlendMode, kBlendFixedA, kBlendFixedB, kZWriteDisable, kMaskRgb,
 };
 
 // OpenGL 1.x entry points (not every platform header declares pointer types for them).
@@ -96,9 +108,13 @@ using MhfEnable = void(APIENTRY *)(GLenum);
 using MhfDisable = void(APIENTRY *)(GLenum);
 using MhfClear = void(APIENTRY *)(GLbitfield);
 using MhfClearColor = void(APIENTRY *)(GLfloat, GLfloat, GLfloat, GLfloat);
+using MhfClearStencil = void(APIENTRY *)(GLint);
 using MhfColorMask = void(APIENTRY *)(GLboolean, GLboolean, GLboolean, GLboolean);
 using MhfDepthMask = void(APIENTRY *)(GLboolean);
 using MhfDepthFunc = void(APIENTRY *)(GLenum);
+using MhfStencilFunc = void(APIENTRY *)(GLenum, GLint, GLuint);
+using MhfStencilOp = void(APIENTRY *)(GLenum, GLenum, GLenum);
+using MhfStencilMask = void(APIENTRY *)(GLuint);
 using MhfPolygonOffset = void(APIENTRY *)(GLfloat, GLfloat);
 using MhfGenTextures = void(APIENTRY *)(GLsizei, GLuint *);
 using MhfDeleteTextures = void(APIENTRY *)(GLsizei, const GLuint *);
@@ -126,10 +142,14 @@ using MhfReadPixels = void(APIENTRY *)(GLint, GLint, GLsizei, GLsizei, GLenum, G
     X(MhfDisable, Disable, glDisable)                                                                        \
     X(MhfClear, Clear, glClear)                                                                              \
     X(MhfClearColor, ClearColor, glClearColor)                                                               \
+    X(MhfClearStencil, ClearStencil, glClearStencil)                                                         \
     X(MhfColorMask, ColorMask, glColorMask)                                                                  \
     X(MhfDepthMask, DepthMask, glDepthMask)                                                                  \
     X(MhfPolygonOffset, PolygonOffset, glPolygonOffset)                                                      \
     X(MhfDepthFunc, DepthFunc, glDepthFunc)                                                                  \
+    X(MhfStencilFunc, StencilFunc, glStencilFunc)                                                            \
+    X(MhfStencilOp, StencilOp, glStencilOp)                                                                  \
+    X(MhfStencilMask, StencilMask, glStencilMask)                                                            \
     X(PFNGLBLENDFUNCSEPARATEPROC, BlendFuncSeparate, glBlendFuncSeparate)                                          \
     X(PFNGLBLENDEQUATIONSEPARATEPROC, BlendEquationSeparate, glBlendEquationSeparate)                              \
     X(PFNGLBLENDCOLORPROC, BlendColor, glBlendColor)                                                               \
@@ -276,6 +296,7 @@ struct DrawSetup {
     bool texture_mips{};          // a texture pack image: mipmapped filtering over the levels it has, anisotropic
     std::uint8_t texture_filter{}; // a texture pack's [filtering] for it: 0 the game's, 1 nearest, 2 linear
     bool texture_hd_text{};       // HD glyph page or built-in HD text texture (preserved smooth under Nearest)
+    std::uint8_t clear_stencil{}; // vertex alpha of a GE clear primitive (PSP clears stencil with alpha)
     bool through{};
     float tex_width{1}, tex_height{1};
     std::uint32_t target{}; // VRAM offset of the render target
@@ -1143,6 +1164,10 @@ private:
     std::uint64_t smaa_scene_frame_{}, smaa_done_frame_{};
 
     std::map<std::uint32_t, RenderTarget> targets_; // by VRAM offset
+    struct DiagTargetStats {
+        std::uint32_t draws_3d{}, draws_2d{}, clears{}, stencils{}, blends{}, zfuncs{}, verts_3d{}, verts_2d{};
+    };
+    std::map<std::uint32_t, DiagTargetStats> diag_stats_;
     RenderTarget *current_{};
     std::unordered_map<std::uint64_t, CachedTexture> textures_;
     // A 4-bit or 8-bit texture drawn with several palettes has an entry in textures_ for each (Portable 3rd draws its
@@ -1750,26 +1775,29 @@ void GlBackend::allocate(RenderTarget &rt, std::uint32_t height) {
     gl_.BindTexture(GL_TEXTURE_2D, color);
     gl_.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     set_texture_params(true, true, true);
-    // The depth is a texture (not a renderbuffer) so that the projected shadows can read it.
+    // The depth+stencil texture (packed 24-bit depth + 8-bit stencil, core in GL 3.0 & GLES 3.0).
     gl_.GenTextures(1, &depth);
     gl_.BindTexture(GL_TEXTURE_2D, depth);
-    gl_.TexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+    gl_.TexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, w, h, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
     set_texture_params(false, true, true);
     gl_.GenFramebuffers(1, &fbo);
     gl_.BindFramebuffer(GL_FRAMEBUFFER, fbo);
     gl_.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
-    gl_.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+    gl_.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
     gl_.Disable(GL_SCISSOR_TEST);
+    gl_.Disable(GL_STENCIL_TEST);
     gl_.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     gl_.DepthMask(GL_TRUE);
+    gl_.StencilMask(0xFFu);
     gl_.ClearColor(0, 0, 0, 0);
-    gl_.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    gl_.ClearStencil(0);
+    gl_.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     if (rt.fbo != 0) {
         // Keep what was drawn so far when a target grows.
         gl_.BindFramebuffer(GL_READ_FRAMEBUFFER, rt.fbo);
         gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
         const GLsizei old_h = static_cast<GLsizei>(rt.height) * scale_;
-        gl_.BlitFramebuffer(0, 0, w, old_h, 0, 0, w, old_h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        gl_.BlitFramebuffer(0, 0, w, old_h, 0, 0, w, old_h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
         gl_.DeleteFramebuffers(1, &rt.fbo);
         gl_.DeleteTextures(1, &rt.color);
         gl_.DeleteTextures(1, &rt.depth);
@@ -4454,6 +4482,7 @@ void GlBackend::apply_smaa(RenderTarget &rt) {
 
     gl_.Disable(GL_SCISSOR_TEST);
     gl_.Disable(GL_DEPTH_TEST);
+    gl_.Disable(GL_STENCIL_TEST);
     gl_.Disable(GL_BLEND);
     gl_.Disable(GL_CULL_FACE);
     gl_.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -4581,6 +4610,15 @@ void GlBackend::emit_state(const DrawSetup &setup, RenderTarget &rt) {
         gl_.Enable(GL_DEPTH_TEST);
         gl_.DepthFunc(GL_ALWAYS);
         gl_.DepthMask(depth ? GL_TRUE : GL_FALSE);
+        if (alpha) {
+            gl_.Enable(GL_STENCIL_TEST);
+            gl_.StencilFunc(GL_ALWAYS, static_cast<GLint>(setup.clear_stencil), 0xFFu);
+            gl_.StencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
+            gl_.StencilMask(0xFFu);
+        } else {
+            gl_.Disable(GL_STENCIL_TEST);
+            gl_.StencilMask(0x00u);
+        }
         gl_.Uniform1i(u_.alpha_func, 1);
         gl_.Uniform1i(u_.zrange_enable, 0);
         return;
@@ -4621,6 +4659,23 @@ void GlBackend::emit_state(const DrawSetup &setup, RenderTarget &rt) {
     } else {
         gl_.Disable(GL_DEPTH_TEST);
         gl_.DepthMask(GL_FALSE);
+    }
+
+    // Stencil (PSP uses framebuffer alpha bits as stencil).
+    if ((R(kStencilTestEnable) & 1u) != 0) {
+        static constexpr GLenum sfuncs[8] = {GL_NEVER, GL_ALWAYS, GL_EQUAL, GL_NOTEQUAL, GL_LESS, GL_LEQUAL, GL_GREATER, GL_GEQUAL};
+        static constexpr GLenum sops[6] = {GL_KEEP, GL_ZERO, GL_REPLACE, GL_INVERT, GL_INCR, GL_DECR};
+        const std::uint32_t st = R(kStencilTest);
+        const std::uint32_t op = R(kStencilOp);
+        gl_.Enable(GL_STENCIL_TEST);
+        gl_.StencilFunc(sfuncs[st & 7u], static_cast<GLint>((st >> 8u) & 0xFFu), (st >> 16u) & 0xFFu);
+        gl_.StencilOp(sops[std::min<std::uint32_t>(op & 7u, 5u)],
+                      sops[std::min<std::uint32_t>((op >> 8u) & 7u, 5u)],
+                      sops[std::min<std::uint32_t>((op >> 16u) & 7u, 5u)]);
+        gl_.StencilMask(~R(kMaskAlpha) & 0xFFu);
+    } else {
+        gl_.Disable(GL_STENCIL_TEST);
+        gl_.StencilMask(0x00u);
     }
 
     // Blending.
@@ -4765,6 +4820,17 @@ void GlBackend::draw_batch() {
         for (GpuVertex &v : batch_) v.x = 240.0f + (v.x - 240.0f) * setup_.overlay_stretch;
     }
     if (!batch_.empty()) {
+        const bool is_clear_batch = (key_reg(setup_.key, kClearMode) & 1u) != 0;
+        if (is_clear_batch) setup_.clear_stencil = batch_.front().color[3];
+        {
+            auto &ds = diag_stats_[setup_.target];
+            if (is_clear_batch) ++ds.clears;
+            else if (setup_.through) { ++ds.draws_2d; ds.verts_2d += static_cast<std::uint32_t>(batch_.size()); }
+            else { ++ds.draws_3d; ds.verts_3d += static_cast<std::uint32_t>(batch_.size()); }
+            if ((key_reg(setup_.key, kStencilTestEnable) & 1u) != 0) ++ds.stencils;
+            if ((key_reg(setup_.key, kAlphaBlendEnable) & 1u) != 0) ++ds.blends;
+            if ((key_reg(setup_.key, kZTestEnable) & 1u) != 0) ds.zfuncs |= (1u << (key_reg(setup_.key, kZTest) & 7u));
+        }
         const bool haze = setup_.haze || is_camera_haze(setup_.key, batch_) || weather_sheet(setup_);
         const bool shadows_next = shadow_scene_frame_ == frame_ && shadow_done_frame_ != frame_ && live_->shadow.load(std::memory_order_relaxed);
         if (shadows_next && !haze) {
@@ -5523,12 +5589,16 @@ void GlBackend::block_transfer(std::uint32_t src, std::uint32_t /*src_stride: th
         if (from != nullptr && from->bytes_per_pixel() == bpp) copy_to_ram(*from, src, sx, sy, dst, dst_stride, dx, dy, width, height);
         return;
     }
-    const std::uint32_t format = bpp == 4 ? 3u : 1u;
+    const std::uint32_t dst_off = dst & 0x001FFFF0u;
+    std::uint32_t format = bpp == 4 ? 3u : 1u;
+    if (const auto existing = targets_.find(dst_off); existing != targets_.end() && existing->second.bytes_per_pixel() == bpp) {
+        format = existing->second.format;
+    }
     if (from != nullptr && from->bytes_per_pixel() == bpp) {
         // Framebuffer to framebuffer (or to a texture area): copy on the GPU at full resolution.
         const std::uint32_t src_offset = ((src & 0x001FFFFFu) - from->address) / bpp;
         const std::uint32_t fx = src_offset % from->stride + sx, fy = src_offset / from->stride + sy;
-        RenderTarget &to = target_for(dst & 0x001FFFF0u, dst_stride, format, dy + height);
+        RenderTarget &to = target_for(dst_off, dst_stride, format, dy + height);
         to.last_draw = frame_;
         touched_.insert(to.address);
         gl_.BindFramebuffer(GL_READ_FRAMEBUFFER, from->fbo);
@@ -5636,6 +5706,21 @@ void GlBackend::present(std::uint32_t address, std::uint32_t stride, std::uint32
         ++mid_list_;
         tick();
     }
+    if (frame_ > 0 && frame_ % 150 == 0 && !diag_stats_.empty()) {
+        std::fprintf(stderr, "[gl-diag] flip=%llu present=%06X(stride=%u,fmt=%u) drawn=%06X targets=%zu\n",
+                     static_cast<unsigned long long>(frame_), offset, stride, pixel_format,
+                     drawn != nullptr ? drawn->address : 0xFFFFFFu, targets_.size());
+        for (const auto &[taddr, ds] : diag_stats_) {
+            const auto tit = targets_.find(taddr);
+            const std::uint32_t tfmt = tit != targets_.end() ? tit->second.format : 99u;
+            const std::uint32_t tw = tit != targets_.end() ? tit->second.width : 0u;
+            const std::uint32_t th = tit != targets_.end() ? tit->second.height : 0u;
+            std::fprintf(stderr, "[gl-diag]   rt=%06X (%ux%u fmt=%u): 3d=%u(%uv) 2d=%u(%uv) clr=%u stn=%u bld=%u zf=0x%X\n",
+                         taddr, tw, th, tfmt, ds.draws_3d, ds.verts_3d, ds.draws_2d, ds.verts_2d,
+                         ds.clears, ds.stencils, ds.blends, ds.zfuncs);
+        }
+    }
+    diag_stats_.clear();
     copy_shown_to_vram(drawn);
     finish_flip();
     apply_live_fps(); // after the flip: the next one is the first recorded for the new rate
@@ -5738,6 +5823,7 @@ void GlBackend::show(GLuint texture, float uv_max_x, float uv_max_y, bool interp
     SDL_GetWindowSizeInPixels(window_, &window_w, &window_h);
     gl_.BindFramebuffer(GL_FRAMEBUFFER, 0);
     gl_.Disable(GL_SCISSOR_TEST);
+    gl_.Disable(GL_STENCIL_TEST);
     gl_.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     gl_.Viewport(0, 0, window_w, window_h);
     gl_.ClearColor(0, 0, 0, 1);
@@ -7199,6 +7285,7 @@ void GlBackend::build_blur(GLuint source, float uv_max_x, float uv_max_y) {
     }
     gl_.Disable(GL_SCISSOR_TEST);
     gl_.Disable(GL_DEPTH_TEST);
+    gl_.Disable(GL_STENCIL_TEST);
     gl_.Disable(GL_BLEND);
     gl_.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     gl_.Viewport(0, 0, kBlurW, kBlurH);
