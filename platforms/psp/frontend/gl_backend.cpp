@@ -4660,18 +4660,58 @@ void GlBackend::emit_state(const DrawSetup &setup, RenderTarget &rt) {
         gl_.DepthMask(GL_FALSE);
     }
 
-    // Stencil (PSP uses framebuffer alpha bits as stencil).
-    if ((R(kStencilTestEnable) & 1u) != 0) {
+    // Stencil (PSP stores stencil in the framebuffer's alpha bits, so post-processing passes such as
+    // Gods Eater Burst's bloom read back stencil by sampling the framebuffer's alpha channel).
+    const bool stencil_on = (R(kStencilTestEnable) & 1u) != 0;
+    const bool alpha_masked = (R(kMaskAlpha) & 0xFFu) == 0xFFu;
+    bool alpha_write = !alpha_masked;
+    GLenum src_alpha = GL_ONE, dst_alpha = GL_ZERO, eq_alpha = GL_FUNC_ADD;
+    if (stencil_on) {
         static constexpr GLenum sfuncs[8] = {GL_NEVER, GL_ALWAYS, GL_EQUAL, GL_NOTEQUAL, GL_LESS, GL_LEQUAL, GL_GREATER, GL_GEQUAL};
         static constexpr GLenum sops[6] = {GL_KEEP, GL_ZERO, GL_REPLACE, GL_INVERT, GL_INCR, GL_DECR};
         const std::uint32_t st = R(kStencilTest);
         const std::uint32_t op = R(kStencilOp);
+        const std::uint32_t zpass = (op >> 16u) & 7u;
         gl_.Enable(GL_STENCIL_TEST);
         gl_.StencilFunc(sfuncs[st & 7u], static_cast<GLint>((st >> 8u) & 0xFFu), (st >> 16u) & 0xFFu);
         gl_.StencilOp(sops[std::min<std::uint32_t>(op & 7u, 5u)],
                       sops[std::min<std::uint32_t>((op >> 8u) & 7u, 5u)],
-                      sops[std::min<std::uint32_t>((op >> 16u) & 7u, 5u)]);
+                      sops[std::min<std::uint32_t>(zpass, 5u)]);
         gl_.StencilMask(~R(kMaskAlpha) & 0xFFu);
+        // Mirror zpass into the color attachment's alpha channel via separate alpha blend factors
+        // (never mutates fragment o_color.a, so RGB GL_SRC_ALPHA blending stays exact).
+        if (!alpha_masked) {
+            switch (zpass) {
+            case 0u: // KEEP
+            case 3u: // INVERT
+                alpha_write = false;
+                break;
+            case 1u: // ZERO -> write 0.0 to framebuffer alpha
+            case 5u: // DECR -> clear 1-bit alpha
+                alpha_write = true;
+                src_alpha = GL_ZERO;
+                dst_alpha = GL_ZERO;
+                break;
+            case 2u: // REPLACE
+                alpha_write = true;
+                if (((st >> 8u) & 0xFFu) == 0u) {
+                    src_alpha = GL_ZERO;
+                    dst_alpha = GL_ZERO;
+                } else {
+                    src_alpha = GL_ONE;
+                    dst_alpha = GL_ZERO;
+                }
+                break;
+            case 4u: // INCR -> mark framebuffer alpha non-zero
+                alpha_write = true;
+                src_alpha = GL_ONE;
+                dst_alpha = GL_ONE;
+                break;
+            default:
+                alpha_write = false;
+                break;
+            }
+        }
     } else {
         gl_.Disable(GL_STENCIL_TEST);
         gl_.StencilMask(0x00u);
@@ -4728,16 +4768,19 @@ void GlBackend::emit_state(const DrawSetup &setup, RenderTarget &rt) {
         static constexpr GLenum equations[6] = {GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT, GL_MIN, GL_MAX, GL_MAX};
         const std::uint32_t eq = std::min<std::uint32_t>((mode >> 8u) & 0xFu, 5u);
         gl_.Enable(GL_BLEND);
-        gl_.BlendEquationSeparate(equations[eq], GL_FUNC_ADD);
-        gl_.BlendFuncSeparate(src, dst, GL_ONE, GL_ZERO);
+        gl_.BlendEquationSeparate(equations[eq], eq_alpha);
+        gl_.BlendFuncSeparate(src, dst, src_alpha, dst_alpha);
+    } else if (stencil_on && alpha_write && (src_alpha != GL_ONE || dst_alpha != GL_ZERO)) {
+        gl_.Enable(GL_BLEND);
+        gl_.BlendEquationSeparate(GL_FUNC_ADD, eq_alpha);
+        gl_.BlendFuncSeparate(GL_ONE, GL_ZERO, src_alpha, dst_alpha);
     } else {
         gl_.Disable(GL_BLEND);
     }
 
     // Write masks (a channel is written unless every bit of it is masked).
     const std::uint32_t mask = R(kMaskRgb);
-    const bool keep_alpha = (R(kStencilTestEnable) & 1u) != 0 || (R(kMaskAlpha) & 0xFFu) == 0xFFu;
-    gl_.ColorMask((mask & 0xFFu) != 0xFFu, ((mask >> 8u) & 0xFFu) != 0xFFu, ((mask >> 16u) & 0xFFu) != 0xFFu, !keep_alpha);
+    gl_.ColorMask((mask & 0xFFu) != 0xFFu, ((mask >> 8u) & 0xFFu) != 0xFFu, ((mask >> 16u) & 0xFFu) != 0xFFu, alpha_write);
 }
 
 void GlBackend::flush() {
