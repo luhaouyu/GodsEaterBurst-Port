@@ -272,6 +272,86 @@ std::optional<std::uint32_t> find_sys_export(const psprecomp::GuestMemory &mem,
     return std::nullopt;
 }
 
+std::uint32_t link_var_imports(Runtime &rt, const psprecomp::PspModuleInfo &mod, const std::string &mod_name,
+                               std::uint32_t &unresolved_vars) {
+    if (mod.stub_top == 0u || mod.stub_end <= mod.stub_top) return 0u;
+    auto &mem = rt.memory();
+    std::uint32_t linked_sites = 0u;
+    std::uint32_t cursor = mod.stub_top;
+    while (cursor < mod.stub_end && mem.contains(cursor, 20u)) {
+        const std::uint32_t libname_ptr = mem.load32(cursor);
+        const std::uint8_t len_words = mem.load8(cursor + 8u);
+        const std::uint8_t vstub_count = mem.load8(cursor + 9u);
+        const std::uint32_t table_bytes = std::max<std::uint32_t>(20u, static_cast<std::uint32_t>(len_words) * 4u);
+        if (table_bytes == 0u || cursor + table_bytes < cursor || cursor + table_bytes > mod.stub_end) break;
+
+        if (vstub_count > 0u && len_words >= 6u && mem.contains(cursor + 20u, 4u)) {
+            const std::string library = libname_ptr != 0u ? mem.read_c_string(libname_ptr, 128u) : std::string{};
+            const std::uint32_t vstub_table = mem.load32(cursor + 20u);
+            if (vstub_table != 0u && mem.contains(vstub_table, static_cast<std::size_t>(vstub_count) * 8u)) {
+                for (std::uint8_t v = 0u; v < vstub_count; ++v) {
+                    const std::uint32_t list_addr = mem.load32(vstub_table + static_cast<std::uint32_t>(v) * 8u);
+                    const std::uint32_t nid = mem.load32(vstub_table + static_cast<std::uint32_t>(v) * 8u + 4u);
+                    const auto target = rt.find_export(library, nid);
+                    if (!target) {
+                        std::fprintf(stderr, "[prx] UNRESOLVED var import %s 0x%08X in '%s'\n",
+                                     library.c_str(), nid, mod_name.c_str());
+                        ++unresolved_vars;
+                        continue;
+                    }
+                    if (list_addr == 0u) continue;
+                    struct VarRel {
+                        std::uint32_t type;
+                        std::uint32_t addr;
+                        std::uint32_t orig;
+                    };
+                    std::vector<VarRel> rels;
+                    for (std::uint32_t p = list_addr; mem.contains(p, 4u); p += 4u) {
+                        const std::uint32_t raw = mem.load32(p);
+                        if (raw == 0u) break;
+                        const std::uint32_t rtype = raw >> 26u;
+                        const std::uint32_t addr = (raw & 0x03FFFFFFu) << 2u;
+                        if (!mem.contains(addr, 4u)) continue;
+                        rels.push_back({rtype, addr, mem.load32(addr)});
+                    }
+                    const std::uint32_t val_add = *target;
+                    for (std::size_t i = 0; i < rels.size(); ++i) {
+                        std::uint32_t op = rels[i].orig;
+                        if (rels[i].type == 2u) { // R_MIPS_32
+                            op += val_add;
+                        } else if (rels[i].type == 4u) { // R_MIPS_26
+                            op = (op & 0xFC000000u) | (((op & 0x03FFFFFFu) + (val_add >> 2u)) & 0x03FFFFFFu);
+                        } else if (rels[i].type == 5u) { // R_MIPS_HI16
+                            std::int16_t low = 0;
+                            for (std::size_t j = i + 1; j < rels.size(); ++j) {
+                                if (rels[j].type == 6u) {
+                                    low = static_cast<std::int16_t>(rels[j].orig & 0xFFFFu);
+                                    break;
+                                }
+                            }
+                            const std::uint32_t full = ((op & 0xFFFFu) << 16u) +
+                                                       static_cast<std::uint32_t>(static_cast<std::int32_t>(low)) +
+                                                       val_add;
+                            const auto signed_lo = static_cast<std::int16_t>(full & 0xFFFFu);
+                            const std::uint32_t hi =
+                                ((full - static_cast<std::uint32_t>(static_cast<std::int32_t>(signed_lo))) >> 16u) & 0xFFFFu;
+                            op = (op & 0xFFFF0000u) | hi;
+                        } else if (rels[i].type == 6u) { // R_MIPS_LO16
+                            op = (op & 0xFFFF0000u) | ((op + val_add) & 0xFFFFu);
+                        } else {
+                            continue;
+                        }
+                        mem.store32(rels[i].addr, op);
+                        ++linked_sites;
+                    }
+                }
+            }
+        }
+        cursor += table_bytes;
+    }
+    return linked_sites;
+}
+
 std::uint32_t register_hle_stub_module(Runtime &rt, const std::string &path) {
     auto &ms = misc_state(rt);
     LoadedModule mod;
@@ -369,6 +449,7 @@ std::uint32_t load_user_prx(Runtime &rt, std::vector<std::uint8_t> bytes, const 
 
         std::size_t n_exp = 0u;
         std::uint32_t linked_guest = 0u, linked_hle = 0u, unresolved = 0u;
+        std::uint32_t linked_vars = 0u, unresolved_vars = 0u;
         if (const auto info = elf.find_module_info(rt.memory(), load_base)) {
             if (!info->name.empty()) mod.name = info->name;
             mod.gp = info->gp;
@@ -400,14 +481,16 @@ std::uint32_t load_user_prx(Runtime &rt, std::vector<std::uint8_t> bytes, const 
                     ++unresolved;
                 }
             }
+            linked_vars = link_var_imports(rt, *info, mod.name, unresolved_vars);
         }
 
         const int uid = mod.uid;
         std::fprintf(stderr,
                      "[prx] loaded '%s' (%s) uid=0x%X base=0x%08X size=0x%X start=0x%08X gp=0x%08X "
-                     "(relocs=%u/%u invalid, exports=%zu, linked=%u guest + %u hle, unresolved=%u)\n",
+                     "(relocs=%u/%u invalid, exports=%zu, linked=%u guest + %u hle + %u var-sites, unresolved=%u/%u)\n",
                      mod.name.c_str(), source_name.c_str(), uid, mod.base, mod.size, mod.start_addr, mod.gp,
-                     rel_stats.total, rel_stats.invalid, n_exp, linked_guest, linked_hle, unresolved);
+                     rel_stats.total, rel_stats.invalid, n_exp, linked_guest, linked_hle, linked_vars,
+                     unresolved, unresolved_vars);
         ms.modules[uid] = std::move(mod);
         return static_cast<std::uint32_t>(uid);
     } catch (const std::exception &e) {
