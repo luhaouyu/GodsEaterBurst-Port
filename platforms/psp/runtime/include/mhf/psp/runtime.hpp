@@ -229,7 +229,8 @@ public:
     [[nodiscard]] std::uint64_t frames() const noexcept { return frames_.load(std::memory_order_relaxed); }
     void note_import(const char *name) noexcept {
         last_import_.store(name, std::memory_order_relaxed);
-        imports_.fetch_add(1, std::memory_order_relaxed);
+        const std::uint64_t idx = imports_.fetch_add(1, std::memory_order_relaxed);
+        recent_imports_[idx % recent_imports_.size()] = name;
     }
 
 private:
@@ -241,6 +242,7 @@ private:
     std::atomic<std::uint64_t> frames_{0};
     std::atomic<std::uint64_t> imports_{0};
     std::atomic<const char *> last_import_{nullptr};
+    std::array<const char *, 24> recent_imports_{};
     std::vector<FunctionEntry> functions_; // sorted by address (main modules)
     std::vector<std::uint32_t> import_stubs_; // sorted; always native even when interpreting everything
     bool interpret_only_{};                   // MHF_INTERPRET_ONLY=1: run guest code with the interpreter (tests)

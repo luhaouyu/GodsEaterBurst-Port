@@ -432,11 +432,39 @@ void Runtime::arithmetic_overflow(std::uint32_t pc, std::uint32_t word) {
 }
 
 void Runtime::fatal(const std::string &message) {
-    std::fprintf(stderr, "[fatal] %s\n", message.c_str());
-    if (auto *t = kernel_->current()) {
-        std::fprintf(stderr, "[fatal] in thread %d '%s'\n", t->uid, t->name.c_str());
+    auto emit_report = [&](std::FILE *out) {
+        std::fprintf(out, "[fatal] %s\n", message.c_str());
+        if (auto *t = kernel_->current()) {
+            std::fprintf(out, "[fatal] in thread %d '%s' ($ra=0x%08X $sp=0x%08X $v0=0x%08X $a0=0x%08X $a1=0x%08X)\n",
+                         t->uid, t->name.c_str(), t->ctx.gpr[31], t->ctx.gpr[29], t->ctx.gpr[2],
+                         t->ctx.gpr[4], t->ctx.gpr[5]);
+            if (memory_.contains(t->ctx.gpr[29], 32u)) {
+                std::fprintf(out, "[fatal] stack[0..7]: %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                             memory_.load32(t->ctx.gpr[29] + 0u), memory_.load32(t->ctx.gpr[29] + 4u),
+                             memory_.load32(t->ctx.gpr[29] + 8u), memory_.load32(t->ctx.gpr[29] + 12u),
+                             memory_.load32(t->ctx.gpr[29] + 16u), memory_.load32(t->ctx.gpr[29] + 20u),
+                             memory_.load32(t->ctx.gpr[29] + 24u), memory_.load32(t->ctx.gpr[29] + 28u));
+            }
+        }
+        const std::uint64_t total = imports_.load(std::memory_order_relaxed);
+        const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(total, recent_imports_.size()));
+        std::fprintf(out, "[fatal] last %zu HLE calls (oldest -> newest):", n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint64_t pos = total - n + i;
+            const char *name = recent_imports_[pos % recent_imports_.size()];
+            std::fprintf(out, " %s", name != nullptr ? name : "?");
+        }
+        std::fputc('\n', out);
+        std::fflush(out);
+    };
+    emit_report(stderr);
+    if (!options_.memstick_root.empty()) {
+        const auto crash_path = options_.memstick_root.parent_path() / "geb_crash.log";
+        if (std::FILE *cf = std::fopen(crash_path.string().c_str(), "a")) {
+            emit_report(cf);
+            std::fclose(cf);
+        }
     }
-    std::fflush(stderr);
     exit_program(70);
 }
 

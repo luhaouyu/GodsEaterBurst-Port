@@ -102,6 +102,11 @@ int main(int argc, char **argv) {
 
         if (!project_dir.empty()) {
             const std::string log_path = project_dir + "/geb.log";
+            const std::string prev_path = project_dir + "/geb_prev.log";
+            std::error_code log_ec;
+            if (fs::is_regular_file(log_path, log_ec) && fs::file_size(log_path, log_ec) > 2000u) {
+                fs::copy_file(log_path, prev_path, fs::copy_options::overwrite_existing, log_ec);
+            }
             if (std::freopen(log_path.c_str(), "w", stderr) != nullptr) {
                 std::setvbuf(stderr, nullptr, _IONBF, 0);
             }

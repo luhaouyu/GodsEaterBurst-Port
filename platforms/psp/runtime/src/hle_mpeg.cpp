@@ -325,6 +325,8 @@ void MpegCreate(Runtime &rt, Context &ctx) {
     for (std::uint32_t i = 0; i < 12; ++i) mem.store8(work + kHandleOffset + i, static_cast<std::uint8_t>(magic[i]));
     if (ring != 0u) mem.store32(ring + ring::kMpeg, mpeg);
     if (!state->video.open()) note_once("sceMpeg has no H.264 decoder, so movies are skipped");
+    std::fprintf(stderr, "[mpeg] sceMpegCreate(mpeg=0x%08X work=0x%08X ring=0x%08X width=%u h264=%d)\n",
+                 mpeg, work, ring, state->frame_width, state->video.is_open() ? 1 : 0);
     module(rt).instances[mpeg] = std::move(state);
     ret(ctx, 0);
 }
