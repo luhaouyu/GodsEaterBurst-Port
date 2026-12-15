@@ -531,7 +531,7 @@ void StopModule(Runtime &rt, Context &ctx) {
         }
     }
     if (status_ptr != 0u) rt.memory().store32(status_ptr, stop_ret);
-    ret(ctx, static_cast<std::uint32_t>(modid));
+    ret(ctx, 0u);
 }
 
 void UnloadModule(Runtime &rt, Context &ctx) {
@@ -547,7 +547,7 @@ void UnloadModule(Runtime &rt, Context &ctx) {
         }
         ms.modules.erase(it);
     }
-    ret(ctx, static_cast<std::uint32_t>(modid));
+    ret(ctx, 0u);
 }
 
 void GetModuleIdList(Runtime &rt, Context &ctx) {
