@@ -1,0 +1,37 @@
+The FFmpeg libraries used by this program (libavcodec, libavutil) are never built with --enable-gpl or
+--enable-nonfree. What a release archive carries depends on the platform.
+
+Linux (MHForever-<version>-linux-x64.tar.gz)
+
+  FFmpeg 7.1.5 is linked statically into the programs. It is built from the source below with the configuration
+  below (MHF_FFMPEG=bundled) and is licensed under the GNU LGPL version 2.1 or later (FFmpeg-LICENSE.txt, the
+  COPYING.LGPLv2.1 of the FFmpeg source tree). Its object files can be relinked under another licence: the same
+  source, configuration and compiler settings reproduce them.
+
+  Source: https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
+  SHA-256: de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f
+  Configured with: --enable-static --disable-shared --disable-programs --disable-doc --disable-avdevice
+  --disable-avformat --disable-avfilter --disable-swscale --disable-swresample --disable-network
+  --disable-autodetect --disable-everything --enable-decoder=h264 --enable-decoder=atrac3
+  --enable-decoder=atrac3p --disable-x86asm --disable-debug
+
+Android (MHForever-<version>-android-arm64.apk)
+
+  The same FFmpeg 7.1.5, source and licence as on Linux, linked statically into each game's library. It is configured
+  with the options above and those that cross-compile it with the Android NDK (cmake/ffmpeg.cmake): --enable-cross-compile
+  --target-os=android --arch=aarch64 --enable-pic.
+
+Windows (MHForever-<version>-windows-x64.zip)
+
+  avcodec-61.dll, avutil-59.dll and swresample-5.dll are the unmodified LGPL shared build of FFmpeg 7.1.5
+  published by the BtbN FFmpeg-Builds project. They are dynamically linked and shipped next to the executable, so
+  another build of the same version can replace them. That build is configured with --enable-version3, so it is
+  licensed under the GNU LGPL version 3 or later (FFmpeg-LICENSE-LGPLv3.txt, the LICENSE.txt of that archive).
+
+  Archive: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-06-30-13-34/ffmpeg-n7.1.5-1-g7d0e842004-win64-lgpl-shared-7.1.zip
+  SHA-256: 03a8003e245c08df4277d7b0adc50b93a97ddd4a3aaafea21943c4384df59895
+  Source: FFmpeg's git tag n7.1.5 plus one commit (7d0e842004), https://git.ffmpeg.org/ffmpeg.git. The build
+  scripts are at https://github.com/BtbN/FFmpeg-Builds, and the configuration is recorded inside the DLLs.
+
+A build made from the source tree with the default configuration on Linux (MHF_FFMPEG=system) links the FFmpeg
+of the distribution it is built on instead. That is for development; it is not what a release archive carries.

@@ -1,0 +1,60 @@
+plugins {
+    id "com.android.application"
+}
+
+def stageDir = file(project.hasProperty("gebStage") ? project.property("gebStage") : "../build/stage")
+
+android {
+    namespace "com.godseaterburst.port"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.godseaterburst.port"
+        minSdk 26
+        targetSdk 34
+        versionCode project.hasProperty("versionCode") ? project.property("versionCode").toInteger() : 1
+        versionName project.hasProperty("versionName") ? project.property("versionName") : "1.0.0"
+
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (System.getenv("BREXTREME_KEYSTORE")) {
+            release {
+                storeFile file(System.getenv("BREXTREME_KEYSTORE"))
+                storePassword System.getenv("BREXTREME_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("BREXTREME_KEY_ALIAS")
+                keyPassword System.getenv("BREXTREME_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.findByName("release") ?: signingConfigs.debug
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += new File(stageDir, "sdl-java")
+            jniLibs.srcDirs += new File(stageDir, "jniLibs")
+            assets.srcDirs += new File(stageDir, "assets")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+            keepDebugSymbols += ["**/*.so"]
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

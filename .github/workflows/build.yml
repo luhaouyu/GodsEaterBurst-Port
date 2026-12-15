@@ -1,0 +1,90 @@
+name: Build Gods Eater Burst Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: r27d
+      NDK_SHA1: 22105e410cf29afcf163760cc95522b9fb981121
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache
+
+      - name: Install Android NDK r27d
+        run: |
+          curl -sSfL --retry 5 --retry-delay 15 --retry-all-errors -o ndk.zip \
+            "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+          echo "${NDK_SHA1}  ndk.zip" | sha1sum --check -
+          unzip -q ndk.zip -d "$RUNNER_TEMP"
+          rm ndk.zip
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Compiler cache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: geb-android-arm64
+          max-size: 1G
+
+      - name: Configure native ARM64 build (CMake + Ninja)
+        run: |
+          cmake -S . -B build/android-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DANDROID_STL=c++_static \
+            -DMHF_BUILD_TESTS=OFF \
+            -DMHF_WITH_SDL=ON \
+            -DMHF_VULKAN=OFF \
+            -DMHF_BUILD_LAUNCHER=OFF \
+            -DMHF_GAMES=geb \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build libgodseaterburst.so (ARM64)
+        run: cmake --build build/android-arm64 --target godseaterburst -j"$(nproc)"
+
+      - name: Stage native library, SDL3 Java sources & fonts
+        run: |
+          STAGE="build/stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/assets/fonts"
+          STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          "$STRIP" --strip-unneeded -o "$STAGE/jniLibs/arm64-v8a/libgodseaterburst.so" \
+            build/android-arm64/games/geb/libgodseaterburst.so
+          cp -a build/android-arm64/_deps/sdl3-src/android-project/app/src/main/java "$STAGE/sdl-java"
+          cp -a build/android-arm64/games/geb/fonts/* "$STAGE/assets/fonts/"
+          ls -lh "$STAGE/jniLibs/arm64-v8a/" "$STAGE/assets/fonts/"
+
+      - name: Build Release APK (Gradle)
+        run: |
+          chmod +x gradlew
+          ./gradlew :android:assembleRelease -PgebStage="$PWD/build/stage" --no-daemon --console=plain
+          mkdir -p dist
+          APK=$(find android/build/outputs/apk/release -name '*.apk' | head -n 1)
+          cp "$APK" dist/GodsEaterBurst-arm64-v8a.apk
+          ls -lh dist/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GodsEaterBurst-Android-ARM64-APK
+          path: dist/GodsEaterBurst-arm64-v8a.apk
+          retention-days: 30

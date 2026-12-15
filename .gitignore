@@ -1,0 +1,13 @@
+build/
+out/
+.gradle/
+android/build/
+android/.cxx/
+local.properties
+*.apk
+*.aab
+*.iso
+*.cso
+*.7z
+*.log
+.DS_Store
