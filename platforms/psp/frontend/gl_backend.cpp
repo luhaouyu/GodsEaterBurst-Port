@@ -1164,25 +1164,6 @@ private:
     std::uint64_t smaa_scene_frame_{}, smaa_done_frame_{};
 
     std::map<std::uint32_t, RenderTarget> targets_; // by VRAM offset
-    struct DiagTargetStats {
-        std::uint32_t draws_3d{}, draws_2d{}, clears{}, stencils{}, blends{}, zfuncs{}, verts_3d{}, verts_2d{};
-    };
-    struct DiagBatch {
-        std::uint32_t idx{}, target{}, verts{};
-        bool is_clear{}, is_2d{};
-        float x0{}, y0{}, x1{}, y1{}, z0{}, z1{}, fog0{};
-        std::uint8_t r{}, g{}, b{}, a{};
-        std::uint32_t tex{}, tex_en{}, tex_func{}, tex_addr{};
-        std::uint32_t zt_en{}, zfunc{}, zw_dis{}, minz{}, maxz{};
-        std::uint32_t stn_en{}, stn_test{}, stn_op{};
-        std::uint32_t bld_en{}, bld_mode{}, fix_a{}, fix_b{};
-        std::uint32_t fog_en{}, fog_col{}, at_en{}, at_reg{}, mask_rgb{}, mask_a{}, scissor1{}, scissor2{};
-    };
-    std::map<std::uint32_t, DiagTargetStats> diag_stats_;
-    std::vector<DiagBatch> diag_batches_;
-    bool diag_dumped_lobby_{false};
-    bool diag_dumped_field_{false};
-    std::uint32_t diag_field_frames_{0};
     RenderTarget *current_{};
     std::unordered_map<std::uint64_t, CachedTexture> textures_;
     // A 4-bit or 8-bit texture drawn with several palettes has an entry in textures_ for each (Portable 3rd draws its
@@ -4701,13 +4682,43 @@ void GlBackend::emit_state(const DrawSetup &setup, RenderTarget &rt) {
         const std::uint32_t mode = R(kBlendMode);
         bool constant_a = false, constant_b = false;
         const std::uint32_t fix_a = R(kBlendFixedA), fix_b = R(kBlendFixedB);
-        const GLenum src = blend_factor(mode & 0xFu, true, fix_a, constant_a);
+        GLenum src = blend_factor(mode & 0xFu, true, fix_a, constant_a);
         GLenum dst = blend_factor((mode >> 4u) & 0xFu, false, fix_b, constant_b);
         std::uint32_t constant = constant_a ? fix_a : fix_b;
         if (constant_a && constant_b && (fix_a & 0xFFFFFFu) != (fix_b & 0xFFFFFFu)) {
-            // One constant color only: B = 1 - A is the usual case.
-            dst = GL_ONE_MINUS_CONSTANT_COLOR;
-            constant = fix_a;
+            auto near_one = [](std::uint32_t c) {
+                return (c & 0xFFu) >= 0xF8u && ((c >> 8u) & 0xFFu) >= 0xF8u && ((c >> 16u) & 0xFFu) >= 0xF8u;
+            };
+            auto near_zero = [](std::uint32_t c) {
+                return (c & 0xFFu) <= 0x07u && ((c >> 8u) & 0xFFu) <= 0x07u && ((c >> 16u) & 0xFFu) <= 0x07u;
+            };
+            // OpenGL has only one glBlendColor; handle near-1/near-0 fixed factors before falling back to B = 1 - A
+            // (e.g. Gods Eater Burst bloom composite uses FIXA=0xFEFEFE and FIXB=0xFEF2FE).
+            if (near_one(fix_a)) {
+                src = GL_ONE;
+                constant = fix_b;
+            } else if (near_one(fix_b)) {
+                dst = GL_ONE;
+                constant = fix_a;
+            } else if (near_zero(fix_a)) {
+                src = GL_ZERO;
+                constant = fix_b;
+            } else if (near_zero(fix_b)) {
+                dst = GL_ZERO;
+                constant = fix_a;
+            } else {
+                const int ar = static_cast<int>(fix_a & 0xFFu), ag = static_cast<int>((fix_a >> 8u) & 0xFFu), ab = static_cast<int>((fix_a >> 16u) & 0xFFu);
+                const int br = static_cast<int>(fix_b & 0xFFu), bg = static_cast<int>((fix_b >> 8u) & 0xFFu), bb = static_cast<int>((fix_b >> 16u) & 0xFFu);
+                const int err_comp = std::abs(ar + br - 255) + std::abs(ag + bg - 255) + std::abs(ab + bb - 255);
+                const int err_same = std::abs(ar - br) + std::abs(ag - bg) + std::abs(ab - bb);
+                if (err_comp <= err_same) {
+                    dst = GL_ONE_MINUS_CONSTANT_COLOR;
+                    constant = fix_a;
+                } else {
+                    dst = GL_CONSTANT_COLOR;
+                    constant = fix_a;
+                }
+            }
         }
         if (constant_a || constant_b) {
             float c[3];
@@ -4838,59 +4849,7 @@ void GlBackend::draw_batch() {
         for (GpuVertex &v : batch_) v.x = 240.0f + (v.x - 240.0f) * setup_.overlay_stretch;
     }
     if (!batch_.empty()) {
-        const bool is_clear_batch = (key_reg(setup_.key, kClearMode) & 1u) != 0;
-        if (is_clear_batch) setup_.clear_stencil = batch_.front().color[3];
-        {
-            auto &ds = diag_stats_[setup_.target];
-            if (is_clear_batch) ++ds.clears;
-            else if (setup_.through) { ++ds.draws_2d; ds.verts_2d += static_cast<std::uint32_t>(batch_.size()); }
-            else { ++ds.draws_3d; ds.verts_3d += static_cast<std::uint32_t>(batch_.size()); }
-            if ((key_reg(setup_.key, kStencilTestEnable) & 1u) != 0) ++ds.stencils;
-            if ((key_reg(setup_.key, kAlphaBlendEnable) & 1u) != 0) ++ds.blends;
-            if ((key_reg(setup_.key, kZTestEnable) & 1u) != 0) ds.zfuncs |= (1u << (key_reg(setup_.key, kZTest) & 7u));
-            if ((!diag_dumped_lobby_ || !diag_dumped_field_) && diag_batches_.size() < 512) {
-                DiagBatch db{};
-                db.idx = static_cast<std::uint32_t>(diag_batches_.size());
-                db.target = setup_.target;
-                db.verts = static_cast<std::uint32_t>(batch_.size());
-                db.is_clear = is_clear_batch;
-                db.is_2d = setup_.through;
-                db.x0 = db.y0 = db.z0 = 1e9f;
-                db.x1 = db.y1 = db.z1 = -1e9f;
-                for (const GpuVertex &v : batch_) {
-                    db.x0 = std::min(db.x0, v.x); db.y0 = std::min(db.y0, v.y); db.z0 = std::min(db.z0, v.z);
-                    db.x1 = std::max(db.x1, v.x); db.y1 = std::max(db.y1, v.y); db.z1 = std::max(db.z1, v.z);
-                }
-                const GpuVertex &v0 = batch_.front();
-                db.r = v0.color[0]; db.g = v0.color[1]; db.b = v0.color[2]; db.a = v0.color[3];
-                db.fog0 = v0.fog;
-                db.tex = setup_.texture;
-                db.tex_en = key_reg(setup_.key, kTextureMapEnable) & 1u;
-                db.tex_func = key_reg(setup_.key, kTexFunc);
-                db.tex_addr = (key_reg(setup_.key, kTexAddr0) & 0xFFFFF0u) | ((key_reg(setup_.key, kTexBufWidth0) & 0x0F0000u) << 8u);
-                db.zt_en = key_reg(setup_.key, kZTestEnable) & 1u;
-                db.zfunc = key_reg(setup_.key, kZTest) & 7u;
-                db.zw_dis = key_reg(setup_.key, kZWriteDisable) & 1u;
-                db.minz = key_reg(setup_.key, kMinZ) & 0xFFFFu;
-                db.maxz = key_reg(setup_.key, kMaxZ) & 0xFFFFu;
-                db.stn_en = key_reg(setup_.key, kStencilTestEnable) & 1u;
-                db.stn_test = key_reg(setup_.key, kStencilTest);
-                db.stn_op = key_reg(setup_.key, kStencilOp);
-                db.bld_en = key_reg(setup_.key, kAlphaBlendEnable) & 1u;
-                db.bld_mode = key_reg(setup_.key, kBlendMode);
-                db.fix_a = key_reg(setup_.key, kBlendFixedA);
-                db.fix_b = key_reg(setup_.key, kBlendFixedB);
-                db.fog_en = key_reg(setup_.key, kFogEnable) & 1u;
-                db.fog_col = key_reg(setup_.key, kFogColor);
-                db.at_en = key_reg(setup_.key, kAlphaTestEnable) & 1u;
-                db.at_reg = key_reg(setup_.key, kAlphaTest);
-                db.mask_rgb = key_reg(setup_.key, kMaskRgb);
-                db.mask_a = key_reg(setup_.key, kMaskAlpha);
-                db.scissor1 = key_reg(setup_.key, kScissor1);
-                db.scissor2 = key_reg(setup_.key, kScissor2);
-                diag_batches_.push_back(db);
-            }
-        }
+        if ((key_reg(setup_.key, kClearMode) & 1u) != 0) setup_.clear_stencil = batch_.front().color[3];
         const bool haze = setup_.haze || is_camera_haze(setup_.key, batch_) || weather_sheet(setup_);
         const bool shadows_next = shadow_scene_frame_ == frame_ && shadow_done_frame_ != frame_ && live_->shadow.load(std::memory_order_relaxed);
         if (shadows_next && !haze) {
@@ -5766,65 +5725,6 @@ void GlBackend::present(std::uint32_t address, std::uint32_t stride, std::uint32
         ++mid_list_;
         tick();
     }
-    if (frame_ > 0 && frame_ % 150 == 0 && !diag_stats_.empty()) {
-        std::fprintf(stderr, "[gl-diag] flip=%llu present=%06X(stride=%u,fmt=%u) drawn=%06X targets=%zu\n",
-                     static_cast<unsigned long long>(frame_), offset, stride, pixel_format,
-                     drawn != nullptr ? drawn->address : 0xFFFFFFu, targets_.size());
-        for (const auto &[taddr, ds] : diag_stats_) {
-            const auto tit = targets_.find(taddr);
-            const std::uint32_t tfmt = tit != targets_.end() ? tit->second.format : 99u;
-            const std::uint32_t tw = tit != targets_.end() ? tit->second.width : 0u;
-            const std::uint32_t th = tit != targets_.end() ? tit->second.height : 0u;
-            std::fprintf(stderr, "[gl-diag]   rt=%06X (%ux%u fmt=%u): 3d=%u(%uv) 2d=%u(%uv) clr=%u stn=%u bld=%u zf=0x%X\n",
-                         taddr, tw, th, tfmt, ds.draws_3d, ds.verts_3d, ds.draws_2d, ds.verts_2d,
-                         ds.clears, ds.stencils, ds.blends, ds.zfuncs);
-        }
-    }
-    if (drawn != nullptr) {
-        const auto ds_it = diag_stats_.find(drawn->address);
-        const bool is_field = ds_it != diag_stats_.end() && ds_it->second.draws_3d >= 60 && (ds_it->second.zfuncs & 2u) != 0u;
-        if (is_field) ++diag_field_frames_;
-        const bool want_lobby = !diag_dumped_lobby_ && ds_it != diag_stats_.end() && ds_it->second.draws_3d >= 60 && (ds_it->second.zfuncs & 2u) == 0u;
-        const bool want_field = !diag_dumped_field_ && is_field && diag_field_frames_ >= 60u;
-        if (want_lobby || want_field) {
-            if (want_lobby) diag_dumped_lobby_ = true;
-            if (want_field) diag_dumped_field_ = true;
-            const char *tag = want_field ? "FIELD" : "LOBBY";
-            std::uint8_t px_mid[4]{}, px_top[4]{};
-            gl_.BindFramebuffer(GL_READ_FRAMEBUFFER, drawn->fbo);
-            const GLenum fbo_st = gl_.CheckFramebufferStatus(GL_READ_FRAMEBUFFER);
-            gl_.ReadPixels(240 * scale_, 136 * scale_, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_mid);
-            gl_.ReadPixels(240 * scale_, 30 * scale_, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_top);
-            const GLenum gl_err = gl_.GetError();
-            std::fprintf(stderr,
-                         "[gl-trace] === %s flip=%llu present=%06X total_batches=%zu fbo=0x%X err=0x%X mid=(%u,%u,%u,%u) top=(%u,%u,%u,%u) ===\n",
-                         tag, static_cast<unsigned long long>(frame_), drawn->address, diag_batches_.size(),
-                         fbo_st, gl_err, px_mid[0], px_mid[1], px_mid[2], px_mid[3], px_top[0], px_top[1], px_top[2], px_top[3]);
-            const std::size_t n = diag_batches_.size();
-            for (std::size_t i = 0; i < n; ++i) {
-                const DiagBatch &db = diag_batches_[i];
-                const bool interesting = i < 6 || (want_field && i >= 195) || (!want_field && i + 20 >= n) || db.is_clear ||
-                                         (db.zt_en && db.zfunc == 1u) ||
-                                         (db.x1 - db.x0 >= 350.0f && db.y1 - db.y0 >= 200.0f && db.verts <= 24u);
-                if (!interesting) continue;
-                std::fprintf(stderr,
-                             "[gl-trace] #%03u rt=%06X %s v=%u xy=(%.0f,%.0f..%.0f,%.0f) z=(%.0f..%.0f) rgba=(%u,%u,%u,%u) "
-                             "tex=%u(e=%u f=%X a=%08X) zt=%u/%u/zw%u(mm=%u..%u) stn=%u(%06X/%06X) bld=%u(%03X fa=%06X fb=%06X) "
-                             "fog=%u(%06X f=%.2f) at=%u(%06X) msk=%06X/%02X sc=%06X/%06X\n",
-                             db.idx, db.target, db.is_clear ? "CLR" : (db.is_2d ? "2D " : "3D "), db.verts,
-                             db.x0, db.y0, db.x1, db.y1, db.z0, db.z1, db.r, db.g, db.b, db.a,
-                             db.tex, db.tex_en, db.tex_func, db.tex_addr,
-                             db.zt_en, db.zfunc, db.zw_dis, db.minz, db.maxz,
-                             db.stn_en, db.stn_test, db.stn_op,
-                             db.bld_en, db.bld_mode, db.fix_a, db.fix_b,
-                             db.fog_en, db.fog_col, db.fog0,
-                             db.at_en, db.at_reg, db.mask_rgb, db.mask_a, db.scissor1, db.scissor2);
-            }
-            std::fflush(stderr);
-        }
-    }
-    diag_stats_.clear();
-    diag_batches_.clear();
     copy_shown_to_vram(drawn);
     finish_flip();
     apply_live_fps(); // after the flip: the next one is the first recorded for the new rate
