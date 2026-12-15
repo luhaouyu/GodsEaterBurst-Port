@@ -1596,7 +1596,11 @@ bool GlBackend::init() {
 #if defined(__ANDROID__)
     bound_surface_ = SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_ANDROID_SURFACE_POINTER, nullptr);
 #endif
+#if defined(__ANDROID__)
+    SDL_GL_SetSwapInterval(factor_ == 1 ? 1 : 0);
+#else
     SDL_GL_SetSwapInterval(0); // pacing comes from the emulated vblank
+#endif
     if (!gl_.load()) return false;
     std::fprintf(stderr, "[gl] %s, %s, internal resolution %dx%d\n",
                  reinterpret_cast<const char *>(gl_.GetString(GL_RENDERER)),
@@ -1615,7 +1619,11 @@ bool GlBackend::init() {
         if (found) {
             GLfloat most = 1.0f;
             gl_.GetFloatv(kGlMaxTextureMaxAnisotropy, &most);
+#if defined(__ANDROID__)
+            anisotropy_ = std::clamp(most, 1.0f, 4.0f);
+#else
             anisotropy_ = std::clamp(most, 1.0f, 16.0f);
+#endif
         }
         while (gl_.GetError() != GL_NO_ERROR) {
         }
@@ -1998,13 +2006,26 @@ GLuint GlBackend::texture_for(const gpu::Ge &ge, float uv_xform[4]) {
                     t.mips = true;
                 } else {
                     if (!t.shown.empty() || interpolate_) release_texture(t); // a pack image's, or one a batch may replay
-                    if (t.texture == 0) gl_.GenTextures(1, &t.texture);
+                    bool reuse = false;
+                    if (t.texture != 0 && !t.mips) {
+                        const auto sz_it = texture_sizes_.find(t.texture);
+                        reuse = sz_it != texture_sizes_.end() &&
+                                sz_it->second.first == static_cast<int>(info.width) &&
+                                sz_it->second.second == static_cast<int>(info.height);
+                    } else if (t.texture == 0) {
+                        gl_.GenTextures(1, &t.texture);
+                    }
                     t.mips = false;
                     gl_.BindTexture(GL_TEXTURE_2D, t.texture);
-                    gl_.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(info.width), static_cast<GLsizei>(info.height),
-                                   0, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
-                    texture_sizes_[t.texture] = {static_cast<int>(info.width), static_cast<int>(info.height)};
-                    gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+                    if (reuse) {
+                        gl_.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(info.width), static_cast<GLsizei>(info.height),
+                                          GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
+                    } else {
+                        gl_.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(info.width), static_cast<GLsizei>(info.height),
+                                       0, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
+                        texture_sizes_[t.texture] = {static_cast<int>(info.width), static_cast<int>(info.height)};
+                        gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+                    }
                 }
             }
         }
@@ -2176,7 +2197,11 @@ std::shared_ptr<const GlBackend::SheetGlyph> GlBackend::sheet_glyph(const font_g
 // font at that size (the runtime drew it already). A glyph is still in the page when something other than the
 // background is in its box (the game clears a cell before it reuses it). False: not a text page.
 GLuint GlBackend::draw_hd_text(const gpu::Ge &ge, const gpu::Ge::TextureInfo &info) {
-    if (info.format != 4 || info.width == 0 || info.height == 0 || info.width > 512 || info.height > 512) return 0;
+    // Disabled: MHForever's HD glyph-page replacement assumes Monster Hunter's single-palette 4bpp font page
+    // and corrupts multi-palette / dynamically recycled dialogue atlases in Gods Eater Burst.
+    (void)ge;
+    (void)info;
+    return 0;
     font_glyphs::Page page;
     if (!font_glyphs::page(info.address, page)) return 0;
     if (page.width != static_cast<int>(info.width) || page.height != static_cast<int>(info.height)) return 0; // not that page
@@ -5704,7 +5729,7 @@ void GlBackend::show(GLuint texture, float uv_max_x, float uv_max_y, bool interp
     if (surface != nullptr && surface != bound_surface_) {
         SDL_GL_MakeCurrent(window_, nullptr); // SDL skips making current what it thinks is current already
         SDL_GL_MakeCurrent(window_, context_);
-        SDL_GL_SetSwapInterval(0); // the interval belongs to the surface
+        SDL_GL_SetSwapInterval(factor_ == 1 ? 1 : 0); // the interval belongs to the surface
         bound_surface_ = surface;
     }
 #endif
@@ -7296,6 +7321,9 @@ void GlBackend::apply_live_fps() {
     interpolate_ = factor > 1;
     previous_valid_ = false;
     previous_.clear();
+#if defined(__ANDROID__)
+    SDL_GL_SetSwapInterval(factor_ == 1 ? 1 : 0);
+#endif
     std::fprintf(stderr, "[gl] frame rate now %d fps\n", factor_ * 30);
 }
 

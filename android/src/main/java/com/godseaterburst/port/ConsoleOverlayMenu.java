@@ -246,10 +246,10 @@ public class ConsoleOverlayMenu extends FrameLayout {
             };
             addOptionRow("Preset", () -> {
                 switch (settings.perfPreset) {
-                    case SettingsStore.PRESET_LOW_END: return "Low-End (30 FPS)";
-                    case SettingsStore.PRESET_RECORD: return "Smooth / Record (60 FPS)";
-                    case SettingsStore.PRESET_BALANCED: return "Balanced";
-                    case SettingsStore.PRESET_HIGH_END: return "High-End (60 FPS)";
+                    case SettingsStore.PRESET_LOW_END: return "Low-End (1x · 30 FPS)";
+                    case SettingsStore.PRESET_RECORD: return "Smooth / Record (2x · 30 FPS)";
+                    case SettingsStore.PRESET_BALANCED: return "Balanced (2x · 30 FPS)";
+                    case SettingsStore.PRESET_HIGH_END: return "High-End (3x · 30 FPS)";
                     default: return "Custom";
                 }
             }, dir -> {
@@ -260,8 +260,8 @@ public class ConsoleOverlayMenu extends FrameLayout {
             });
 
             final int[] fpsVals = {30, 60, 90, 120};
-            addOptionRow("FPS Target", () -> settings.fpsLimit + " FPS", dir -> {
-                int pos = indexOf(fpsVals, settings.fpsLimit, 1);
+            addOptionRow("FPS Target", () -> settings.fpsLimit == 30 ? "30 FPS (Native)" : settings.fpsLimit + " FPS (Interp)", dir -> {
+                int pos = indexOf(fpsVals, settings.fpsLimit, 0);
                 settings.fpsLimit = fpsVals[(pos + (dir == 0 ? 1 : dir) + fpsVals.length) % fpsVals.length];
                 settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });

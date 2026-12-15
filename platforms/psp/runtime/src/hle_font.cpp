@@ -277,7 +277,7 @@ namespace fg = mhf::psp::font_glyphs;
 
 // A glyph drawn at fg::kScale times the size, its pen `shift` (0..1) into its first pixel; kept, the game draws the
 // same characters again and again (and each twice, a pixel apart, for its bold text).
-std::shared_ptr<const fg::Coverage> hd_glyph(const Glyph &g, float shift_x, float shift_y, int &x0, int &y0) {
+[[maybe_unused]] std::shared_ptr<const fg::Coverage> hd_glyph(const Glyph &g, float shift_x, float shift_y, int &x0, int &y0) {
     static std::map<std::tuple<const Face *, int, int, int>, std::tuple<std::shared_ptr<const fg::Coverage>, int, int>> cache;
     const int sx = static_cast<int>(shift_x * 64.0f), sy = static_cast<int>(shift_y * 64.0f);
     const auto key = std::make_tuple(g.face, g.index, sx, sy);
@@ -583,26 +583,12 @@ void draw_glyph(Runtime &rt, Context &ctx, int clip_x, int clip_y, int clip_w, i
         const float pen_x = static_cast<float>(pen_px) + shift_x, pen_y = static_cast<float>(pen_py) + shift_y;
         placed.pen_x64 = static_cast<std::int32_t>(std::lround(pen_x * 64.0f));
         placed.pen_y64 = static_cast<std::int32_t>(std::lround(pen_y * 64.0f));
-        const float hd_pen_x = pen_x * static_cast<float>(fg::kScale), hd_pen_y = pen_y * static_cast<float>(fg::kScale);
-        const float hd_origin_x = std::floor(hd_pen_x), hd_origin_y = std::floor(hd_pen_y);
-        int hx0 = 0, hy0 = 0;
-        placed.hd = hd_glyph(g, hd_pen_x - hd_origin_x, hd_pen_y - hd_origin_y, hx0, hy0);
-        placed.hd_x = static_cast<int>(hd_origin_x) + hx0;
-        placed.hd_y = static_cast<int>(hd_origin_y) + hy0;
     }
     // How many pixels fit in one line of the caller's buffer.
     const int per_line = format <= 1 ? static_cast<int>(pitch * 2u) : static_cast<int>(pitch / (format == 2 ? 1u : format == 3 ? 3u : 4u));
     const int max_x = std::min({buffer_width, per_line, clip_x + clip_w});
     const int max_y = std::min(buffer_height, clip_y + clip_h);
-    placed.x = origin_x;
-    placed.y = origin_y;
-    placed.width = width;
-    placed.height = height;
-    placed.clip_x0 = std::max(0, clip_x);
-    placed.clip_y0 = std::max(0, clip_y);
-    placed.clip_x1 = max_x;
-    placed.clip_y1 = max_y;
-    if (format <= 1) fg::placed(buffer, buffer_width, buffer_height, std::move(placed)); // the game's text pages are 4-bit
+    (void)placed;
     if (!g_sheet_folder.empty()) write_sheet(*fc, code & ~0xFFu);
     for (int yy = 0; yy < height; ++yy) {
         const int y = origin_y + yy;

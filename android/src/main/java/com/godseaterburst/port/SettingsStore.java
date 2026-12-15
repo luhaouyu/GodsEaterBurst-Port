@@ -11,16 +11,18 @@ public final class SettingsStore {
     private static final String PREFS = "godseaterburst_settings";
 
     public static final int PRESET_LOW_END = 0;   // 1x PSP (480x272), 30fps native, SMAA OFF
-    public static final int PRESET_BALANCED = 1;  // 2x PSP (960x544), 60fps interpolated, SMAA OFF
-    public static final int PRESET_HIGH_END = 2;  // 3x PSP (1440x816), 60fps interpolated, SMAA ON
+    public static final int PRESET_BALANCED = 1;  // 2x PSP (960x544), 30fps native smooth, SMAA OFF
+    public static final int PRESET_HIGH_END = 2;  // 3x PSP (1440x816), 30fps native + SMAA ON
     public static final int PRESET_CUSTOM = 3;
-    public static final int PRESET_RECORD = 4;    // 2x PSP, 60fps Smooth/Record, SMAA OFF
+    public static final int PRESET_RECORD = 4;    // 2x PSP, 30fps native locked, SMAA OFF
+
+    private static final int CURRENT_PREFS_VERSION = 2;
 
     // Video & Performance
     public int perfPreset = PRESET_BALANCED;
     public int renderScale = 2;         // 1=1x (272p), 2=2x (544p), 3=3x (816p), 4=4x (1088p)
     public int aspectMode = 1;          // 0=16:9 PSP Native, 1=Widescreen Fill
-    public int fpsLimit = 60;           // 30, 60, 90, 120 (frame interpolation)
+    public int fpsLimit = 30;           // 30=Native Smooth (recommended), 60/90/120=CPU Frame Interp
     public boolean vsync = false;
     public boolean frameSkip = false;
     public int anisotropy = 4;
@@ -63,17 +65,17 @@ public final class SettingsStore {
             fxaa = false;
         } else if (preset == PRESET_RECORD) {
             renderScale = 2;
-            fpsLimit = 60;
+            fpsLimit = 30;
             postFilter = 0;
             fxaa = false;
         } else if (preset == PRESET_BALANCED) {
             renderScale = 2;
-            fpsLimit = 60;
+            fpsLimit = 30;
             postFilter = 0;
             fxaa = false;
         } else if (preset == PRESET_HIGH_END) {
             renderScale = 3;
-            fpsLimit = 60;
+            fpsLimit = 30;
             postFilter = 1;
             fxaa = true;
         }
@@ -85,7 +87,17 @@ public final class SettingsStore {
         s.perfPreset = p.getInt("perfPreset", PRESET_BALANCED);
         s.renderScale = Math.max(1, Math.min(4, p.getInt("renderScale", 2)));
         s.aspectMode = p.getInt("aspectMode", 1);
-        s.fpsLimit = p.getInt("fpsLimit", 60);
+        s.fpsLimit = p.getInt("fpsLimit", 30);
+        int savedVersion = p.getInt("prefsVersion", 1);
+        if (savedVersion < CURRENT_PREFS_VERSION) {
+            // Migrate old v1 default (60 FPS CPU interpolation) to native 30 FPS smooth pacing.
+            s.fpsLimit = 30;
+            if (s.renderScale < 2 && s.perfPreset == PRESET_BALANCED) s.renderScale = 2;
+            p.edit().putInt("prefsVersion", CURRENT_PREFS_VERSION)
+                    .putInt("fpsLimit", s.fpsLimit)
+                    .putInt("renderScale", s.renderScale)
+                    .apply();
+        }
         s.vsync = p.getBoolean("vsync", false);
         s.frameSkip = p.getBoolean("frameSkip", false);
         s.anisotropy = p.getInt("anisotropy", 4);
@@ -117,6 +129,7 @@ public final class SettingsStore {
 
     public void save(Context ctx) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt("prefsVersion", CURRENT_PREFS_VERSION)
                 .putInt("perfPreset", perfPreset)
                 .putInt("renderScale", renderScale)
                 .putInt("aspectMode", aspectMode)

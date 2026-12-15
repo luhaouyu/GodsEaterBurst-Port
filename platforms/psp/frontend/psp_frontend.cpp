@@ -2259,9 +2259,11 @@ void Frontend::attach(Runtime &rt, std::function<void()> extra) {
     impl->sfx_volume = rt.options().sfx_volume;
     impl->live.texture_filter = impl->texture_filter;
     if (std::error_code ec; rt.options().custom_font.empty() || !std::filesystem::is_regular_file(rt.options().custom_font, ec)) {
-        // Kaneda's HD text is drawn over Liberation Sans: with a font of the player's, the text is drawn from that font.
-        const std::u8string folder = (rt.options().font_directory / "hd-text").u8string();
-        impl->live.builtin_textures_folder.assign(folder.begin(), folder.end());
+        const auto hd_dir = rt.options().font_directory / "hd-text";
+        if (std::filesystem::is_directory(hd_dir, ec)) {
+            const std::u8string folder = hd_dir.u8string();
+            impl->live.builtin_textures_folder.assign(folder.begin(), folder.end());
+        }
     }
     if (impl->gpu && impl->open && impl->vulkan) {
         impl->gpu_state = 2; // the software renderer draws, Vulkan shows its picture (issue #216: the GE's drawing follows)

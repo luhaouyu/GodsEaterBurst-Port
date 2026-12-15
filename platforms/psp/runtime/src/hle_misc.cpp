@@ -382,6 +382,7 @@ std::uint32_t load_user_prx(Runtime &rt, std::vector<std::uint8_t> bytes, const 
         return kUnsupportedPrx;
     }
 
+    int allocated_block_uid = -1;
     try {
         const auto elf = psprecomp::Elf32Image::from_bytes(std::move(bytes), source_name);
         std::uint32_t min_vaddr = ~0u;
@@ -409,6 +410,7 @@ std::uint32_t load_user_prx(Runtime &rt, std::vector<std::uint8_t> bytes, const 
             std::fprintf(stderr, "[prx] out of memory loading '%s' (%u bytes)\n", source_name.c_str(), span_size);
             return error::kNoMemory;
         }
+        allocated_block_uid = block->uid;
 
         const std::uint32_t load_base = elf.is_psp_prx() ? (block->address - min_vaddr) : 0u;
         psprecomp::RelocationStats rel_stats{};
@@ -492,8 +494,10 @@ std::uint32_t load_user_prx(Runtime &rt, std::vector<std::uint8_t> bytes, const 
                      rel_stats.total, rel_stats.invalid, n_exp, linked_guest, linked_hle, linked_vars,
                      unresolved, unresolved_vars);
         ms.modules[uid] = std::move(mod);
+        allocated_block_uid = -1;
         return static_cast<std::uint32_t>(uid);
     } catch (const std::exception &e) {
+        if (allocated_block_uid >= 0) k(rt).sysmem().free(allocated_block_uid);
         std::fprintf(stderr, "[prx] error loading '%s': %s\n", source_name.c_str(), e.what());
         return kUnsupportedPrx;
     }

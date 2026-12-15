@@ -385,11 +385,13 @@ std::vector<PspImport> Elf32Image::scan_imports(const GuestMemory &memory, const
             throw Error("Corrupt PSP import table length at " + hex32(cursor));
         }
         const std::string library = memory.read_c_string(libname, 128u);
-        if (!memory.contains(nid_table, static_cast<std::size_t>(count) * 4u)) throw Error("PSP import NID table outside RAM");
-        if (!memory.contains(stub_table, static_cast<std::size_t>(count) * 8u)) throw Error("PSP import stub table outside RAM");
-        for (std::uint16_t i = 0; i < count; ++i) {
-            imports.push_back({library, memory.load32(nid_table + static_cast<std::uint32_t>(i) * 4u),
-                               stub_table + static_cast<std::uint32_t>(i) * 8u});
+        if (count > 0u) {
+            if (!memory.contains(nid_table, static_cast<std::size_t>(count) * 4u)) throw Error("PSP import NID table outside RAM");
+            if (!memory.contains(stub_table, static_cast<std::size_t>(count) * 8u)) throw Error("PSP import stub table outside RAM");
+            for (std::uint16_t i = 0; i < count; ++i) {
+                imports.push_back({library, memory.load32(nid_table + static_cast<std::uint32_t>(i) * 4u),
+                                   stub_table + static_cast<std::uint32_t>(i) * 8u});
+            }
         }
         cursor += table_bytes;
     }
