@@ -1182,6 +1182,7 @@ private:
     std::vector<DiagBatch> diag_batches_;
     bool diag_dumped_lobby_{false};
     bool diag_dumped_field_{false};
+    std::uint32_t diag_field_frames_{0};
     RenderTarget *current_{};
     std::unordered_map<std::uint64_t, CachedTexture> textures_;
     // A 4-bit or 8-bit texture drawn with several palettes has an entry in textures_ for each (Portable 3rd draws its
@@ -1842,7 +1843,7 @@ GlBackend::RenderTarget &GlBackend::target_for(std::uint32_t address, std::uint3
         rt.stride = stride;
         rt.width = stride;
         rt.format = format;
-        allocate(rt, std::max(needed_height, stride >= 480u ? 272u : std::min(stride, 512u)));
+        allocate(rt, stride >= 480u ? std::max(needed_height, 272u) : needed_height);
         it = targets_.emplace(address, rt).first;
         // Bound the number of live targets: drop the least recently used ones.
         while (targets_.size() > 48) {
@@ -1864,6 +1865,9 @@ GlBackend::RenderTarget &GlBackend::target_for(std::uint32_t address, std::uint3
 }
 
 GlBackend::RenderTarget *GlBackend::find_target(std::uint32_t vram_offset, bool drawn_only) {
+    if (const auto exact = targets_.find(vram_offset); exact != targets_.end() && (!drawn_only || exact->second.last_draw != 0)) {
+        return &exact->second;
+    }
     RenderTarget *best = nullptr;
     for (auto &[address, rt] : targets_) {
         if (vram_offset >= rt.address && vram_offset < rt.end() && (!drawn_only || rt.last_draw != 0)) {
@@ -5778,21 +5782,30 @@ void GlBackend::present(std::uint32_t address, std::uint32_t stride, std::uint32
     }
     if (drawn != nullptr) {
         const auto ds_it = diag_stats_.find(drawn->address);
+        const bool is_field = ds_it != diag_stats_.end() && ds_it->second.draws_3d >= 60 && (ds_it->second.zfuncs & 2u) != 0u;
+        if (is_field) ++diag_field_frames_;
         const bool want_lobby = !diag_dumped_lobby_ && ds_it != diag_stats_.end() && ds_it->second.draws_3d >= 60 && (ds_it->second.zfuncs & 2u) == 0u;
-        const bool want_field = !diag_dumped_field_ && ds_it != diag_stats_.end() && ds_it->second.draws_3d >= 60 && (ds_it->second.zfuncs & 2u) != 0u;
+        const bool want_field = !diag_dumped_field_ && is_field && diag_field_frames_ >= 60u;
         if (want_lobby || want_field) {
             if (want_lobby) diag_dumped_lobby_ = true;
             if (want_field) diag_dumped_field_ = true;
             const char *tag = want_field ? "FIELD" : "LOBBY";
-            std::fprintf(stderr, "[gl-trace] === %s flip=%llu present=%06X total_batches=%zu ===\n",
-                         tag, static_cast<unsigned long long>(frame_), drawn->address, diag_batches_.size());
+            std::uint8_t px_mid[4]{}, px_top[4]{};
+            gl_.BindFramebuffer(GL_READ_FRAMEBUFFER, drawn->fbo);
+            const GLenum fbo_st = gl_.CheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+            gl_.ReadPixels(240 * scale_, 136 * scale_, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_mid);
+            gl_.ReadPixels(240 * scale_, 30 * scale_, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_top);
+            const GLenum gl_err = gl_.GetError();
+            std::fprintf(stderr,
+                         "[gl-trace] === %s flip=%llu present=%06X total_batches=%zu fbo=0x%X err=0x%X mid=(%u,%u,%u,%u) top=(%u,%u,%u,%u) ===\n",
+                         tag, static_cast<unsigned long long>(frame_), drawn->address, diag_batches_.size(),
+                         fbo_st, gl_err, px_mid[0], px_mid[1], px_mid[2], px_mid[3], px_top[0], px_top[1], px_top[2], px_top[3]);
             const std::size_t n = diag_batches_.size();
             for (std::size_t i = 0; i < n; ++i) {
                 const DiagBatch &db = diag_batches_[i];
-                const bool interesting = i < 20 || i + 20 >= n || db.is_clear ||
+                const bool interesting = i < 6 || (want_field && i >= 195) || (!want_field && i + 20 >= n) || db.is_clear ||
                                          (db.zt_en && db.zfunc == 1u) ||
-                                         (db.is_2d && (db.x1 - db.x0) >= 350.0f && (db.y1 - db.y0) >= 200.0f) ||
-                                         db.target != drawn->address;
+                                         (db.x1 - db.x0 >= 350.0f && db.y1 - db.y0 >= 200.0f && db.verts <= 24u);
                 if (!interesting) continue;
                 std::fprintf(stderr,
                              "[gl-trace] #%03u rt=%06X %s v=%u xy=(%.0f,%.0f..%.0f,%.0f) z=(%.0f..%.0f) rgba=(%u,%u,%u,%u) "
