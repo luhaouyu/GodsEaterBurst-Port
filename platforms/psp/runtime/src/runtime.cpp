@@ -181,16 +181,28 @@ static void load_elf_image(const psprecomp::Elf32Image &elf, psprecomp::GuestMem
     } else {
         elf.load_into(memory, 0u);
     }
+    std::uint32_t user_lo = ~0u, user_hi = 0u;
+    std::uint32_t kern_lo = ~0u, kern_hi = 0u;
     const auto &segs = elf.segments();
     for (std::size_t i = 0; i < segs.size(); ++i) {
         const auto &segment = segs[i];
         if (segment.type == 1u && segment.memory_size != 0) {
             const std::uint32_t addr = elf.segment_runtime_address(i, load_base);
-            const int partition = addr >= SysMem::kUserPartitionStart ? 2 : 1;
-            if (!kernel.sysmem().reserve(partition, "module", addr, segment.memory_size)) {
-                throw std::runtime_error("module segment overlaps reserved memory");
+            const std::uint32_t end = addr + segment.memory_size;
+            if (addr >= SysMem::kUserPartitionStart) {
+                user_lo = std::min(user_lo, addr);
+                user_hi = std::max(user_hi, end);
+            } else {
+                kern_lo = std::min(kern_lo, addr);
+                kern_hi = std::max(kern_hi, end);
             }
         }
+    }
+    if (user_lo < user_hi && !kernel.sysmem().reserve(2, "module", user_lo, user_hi - user_lo)) {
+        throw std::runtime_error("user module segment overlaps reserved memory");
+    }
+    if (kern_lo < kern_hi && !kernel.sysmem().reserve(1, "module", kern_lo, kern_hi - kern_lo)) {
+        throw std::runtime_error("kernel module segment overlaps reserved memory");
     }
 }
 
