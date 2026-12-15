@@ -2010,8 +2010,8 @@ GLuint GlBackend::texture_for(const gpu::Ge &ge, float uv_xform[4]) {
                     if (t.texture != 0 && !t.mips) {
                         const auto sz_it = texture_sizes_.find(t.texture);
                         reuse = sz_it != texture_sizes_.end() &&
-                                sz_it->second.first == static_cast<int>(info.width) &&
-                                sz_it->second.second == static_cast<int>(info.height);
+                                sz_it->second[0] == static_cast<int>(info.width) &&
+                                sz_it->second[1] == static_cast<int>(info.height);
                     } else if (t.texture == 0) {
                         gl_.GenTextures(1, &t.texture);
                     }
