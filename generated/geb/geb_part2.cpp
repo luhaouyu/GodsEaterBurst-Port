@@ -63798,7 +63798,7 @@ L_08867414:
           ctx.vfpu[psprecomp::AllegrexContext::vfpu_vector_lane_index(2u, 4u, vfpu_i)] = std::bit_cast<float>(static_cast<std::uint32_t>(vfpu_d[vfpu_i]));
       }
       ctx.eat_vfpu_prefixes(); }
-    abi::unsupported(rt, 0x08867454u, 0xD03C8280u, "vfpu4 not lowered yet"); return;
+    ctx.execute_vfpu_vi2x(0u, 2u, 4u, 0u);
     ctx.set_gpr(2, ctx.vfpu_scalar_bits(0u));
     return;
 RETURN_MISMATCH:

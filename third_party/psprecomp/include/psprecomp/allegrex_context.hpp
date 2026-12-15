@@ -616,6 +616,190 @@ struct alignas(16) AllegrexContext {
         write_vfpu_vector_with_destination_prefix(result, destination_register, destination_length);
     }
 
+    static void apply_vfpu_prefix_raw(float *value, std::uint32_t length, std::uint32_t prefix) noexcept {
+        if (prefix == 0xE4u) return;
+        float original[4]{0.0f, 0.0f, 0.0f, 0.0f};
+        for (std::uint32_t i = 0u; i < length && i < 4u; ++i) original[i] = value[i];
+        static constexpr float constants[8] = {
+            0.0f, 1.0f, 2.0f, 0.5f, 3.0f, 1.0f / 3.0f, 0.25f, 1.0f / 6.0f,
+        };
+        for (std::uint32_t i = 0u; i < length && i < 4u; ++i) {
+            const std::uint32_t lane = (prefix >> (i * 2u)) & 3u;
+            const bool absolute = ((prefix >> (8u + i)) & 1u) != 0u;
+            const bool use_constant = ((prefix >> (12u + i)) & 1u) != 0u;
+            const bool negate = ((prefix >> (16u + i)) & 1u) != 0u;
+            if (use_constant) {
+                value[i] = constants[lane + (absolute ? 4u : 0u)];
+            } else {
+                value[i] = lane < length ? original[lane] : 0.0f;
+                if (absolute) value[i] = std::fabs(value[i]);
+            }
+            if (negate) {
+                value[i] = std::bit_cast<float>(std::bit_cast<std::uint32_t>(value[i]) ^ 0x80000000u);
+            }
+        }
+    }
+
+    void execute_vfpu_vi2x(std::uint32_t destination_register, std::uint32_t source_register,
+                           std::uint32_t source_length, std::uint32_t operation) noexcept {
+        if (source_length == 0u || source_length > 4u || operation > 3u) return;
+        float s_float[4]{};
+        read_vfpu_vector(s_float, source_register, source_length);
+        apply_vfpu_source_prefix(s_float, 4u, 0u);
+        std::int32_t s[4]{};
+        for (std::uint32_t i = 0u; i < 4u; ++i) {
+            s[i] = static_cast<std::int32_t>(std::bit_cast<std::uint32_t>(s_float[i]));
+        }
+        std::uint32_t d[2]{};
+        std::uint32_t out_length = 1u;
+        if (operation == 0u) { // vi2uc
+            for (std::uint32_t i = 0u; i < 4u; ++i) {
+                std::int32_t v = s[i] < 0 ? 0 : s[i];
+                v >>= 23;
+                d[0] |= (static_cast<std::uint32_t>(v) & 0xFFu) << (i * 8u);
+            }
+            out_length = 1u;
+        } else if (operation == 1u) { // vi2c
+            for (std::uint32_t i = 0u; i < 4u; ++i) {
+                const std::uint32_t v = static_cast<std::uint32_t>(s[i]);
+                d[0] |= (v >> 24u) << (i * 8u);
+            }
+            out_length = 1u;
+        } else if (operation == 2u) { // vi2us
+            const std::uint32_t elems = (source_length + 1u) / 2u;
+            for (std::uint32_t i = 0u; i < elems; ++i) {
+                std::int32_t lo = s[i * 2u] < 0 ? 0 : s[i * 2u];
+                std::int32_t hi = s[i * 2u + 1u] < 0 ? 0 : s[i * 2u + 1u];
+                lo >>= 15;
+                hi >>= 15;
+                d[i] = static_cast<std::uint32_t>(lo & 0xFFFF) | (static_cast<std::uint32_t>(hi & 0xFFFF) << 16u);
+            }
+            out_length = source_length >= 3u ? 2u : 1u;
+        } else { // vi2s
+            const std::uint32_t elems = (source_length + 1u) / 2u;
+            for (std::uint32_t i = 0u; i < elems; ++i) {
+                const std::uint32_t lo = static_cast<std::uint32_t>(s[i * 2u]) >> 16u;
+                const std::uint32_t hi = static_cast<std::uint32_t>(s[i * 2u + 1u]) >> 16u;
+                d[i] = lo | (hi << 16u);
+            }
+            out_length = source_length >= 3u ? 2u : 1u;
+        }
+        float out[4]{std::bit_cast<float>(d[0]), std::bit_cast<float>(d[1]), 0.0f, 0.0f};
+        write_vfpu_vector_with_destination_prefix(out, destination_register, out_length);
+    }
+
+    void execute_vfpu_color_conv(std::uint32_t destination_register, std::uint32_t source_register,
+                                 std::uint32_t source_length, std::uint32_t operation) noexcept {
+        float s_float[4]{};
+        read_vfpu_vector(s_float, source_register, 4u);
+        apply_vfpu_source_prefix(s_float, 4u, 0u);
+        std::uint16_t colors[4]{};
+        for (std::uint32_t i = 0u; i < 4u; ++i) {
+            const std::uint32_t in = std::bit_cast<std::uint32_t>(s_float[i]);
+            if (operation == 1u) { // vt4444
+                const std::uint32_t a = ((in >> 24u) & 0xFFu) >> 4u;
+                const std::uint32_t b = ((in >> 16u) & 0xFFu) >> 4u;
+                const std::uint32_t g = ((in >> 8u) & 0xFFu) >> 4u;
+                const std::uint32_t r = (in & 0xFFu) >> 4u;
+                colors[i] = static_cast<std::uint16_t>((a << 12u) | (b << 8u) | (g << 4u) | r);
+            } else if (operation == 2u) { // vt5551
+                const std::uint32_t a = ((in >> 24u) & 0xFFu) >> 7u;
+                const std::uint32_t b = ((in >> 16u) & 0xFFu) >> 3u;
+                const std::uint32_t g = ((in >> 8u) & 0xFFu) >> 3u;
+                const std::uint32_t r = (in & 0xFFu) >> 3u;
+                colors[i] = static_cast<std::uint16_t>((a << 15u) | (b << 10u) | (g << 5u) | r);
+            } else { // vt5650
+                const std::uint32_t b = ((in >> 16u) & 0xFFu) >> 3u;
+                const std::uint32_t g = ((in >> 8u) & 0xFFu) >> 2u;
+                const std::uint32_t r = (in & 0xFFu) >> 3u;
+                colors[i] = static_cast<std::uint16_t>((b << 11u) | (g << 5u) | r);
+            }
+        }
+        const std::uint32_t ov0 = static_cast<std::uint32_t>(colors[0]) | (static_cast<std::uint32_t>(colors[1]) << 16u);
+        const std::uint32_t ov1 = static_cast<std::uint32_t>(colors[2]) | (static_cast<std::uint32_t>(colors[3]) << 16u);
+        float out[4]{std::bit_cast<float>(ov0), std::bit_cast<float>(ov1), 0.0f, 0.0f};
+        write_vfpu_vector_with_destination_prefix(out, destination_register, source_length == 1u ? 1u : 2u);
+    }
+
+    void execute_vfpu_vbfy(std::uint32_t destination_register, std::uint32_t source_register,
+                           std::uint32_t length, bool is_vbfy2) noexcept {
+        if (length == 0u || length > 4u) return;
+        float s[4]{}, t[4]{}, d[4]{};
+        read_vfpu_vector(s, source_register, length);
+        read_vfpu_vector(t, source_register, length);
+        if (is_vbfy2) {
+            const std::uint32_t spfx = vfpu_ctrl[0] | (0xCu << 16u); // negate z, w
+            const std::uint32_t tpfx = (vfpu_ctrl[1] & ~0xFFu) | (2u | (3u << 2u) | (0u << 4u) | (1u << 6u)); // zwxy
+            apply_vfpu_prefix_raw(s, length, spfx);
+            apply_vfpu_prefix_raw(t, length, tpfx);
+        } else {
+            const std::uint32_t spfx = vfpu_ctrl[0] | (0xAu << 16u); // negate y, w
+            const std::uint32_t tpfx = (vfpu_ctrl[1] & ~0xFFu) | (1u | (0u << 2u) | (3u << 4u) | (2u << 6u)); // yxwz
+            apply_vfpu_prefix_raw(s, length, spfx);
+            apply_vfpu_prefix_raw(t, length, tpfx);
+        }
+        for (std::uint32_t i = 0u; i < length; ++i) d[i] = t[i] + s[i];
+        write_vfpu_vector_with_destination_prefix(d, destination_register, length);
+    }
+
+    void execute_vfpu_vsrt(std::uint32_t destination_register, std::uint32_t source_register,
+                           std::uint32_t length, std::uint32_t variant) noexcept {
+        if (length == 0u || length > 4u) return;
+        float s[4]{}, t[4]{}, d[4]{};
+        read_vfpu_vector(s, source_register, length);
+        apply_vfpu_source_prefix(s, length, 0u);
+        read_vfpu_vector(t, source_register, length);
+        const bool swap_pairs = (variant == 0u || variant == 2u); // vsrt1, vsrt3 -> yxwz; vsrt2, vsrt4 -> wzyx
+        const std::uint32_t swz = swap_pairs ? (1u | (0u << 2u) | (3u << 4u) | (2u << 6u))
+                                             : (3u | (2u << 2u) | (1u << 4u) | (0u << 6u));
+        const std::uint32_t tpfx = (vfpu_ctrl[1] & ~0xFFu) | swz;
+        apply_vfpu_prefix_raw(t, length, tpfx);
+        auto vmin = [](float a, float b) noexcept { return a < b ? a : b; };
+        auto vmax = [](float a, float b) noexcept { return a > b ? a : b; };
+        if (variant == 0u) { // vsrt1
+            d[0] = vmin(t[0], s[0]); d[1] = vmax(s[1], t[1]);
+            d[2] = vmin(t[2], s[2]); d[3] = vmax(s[3], t[3]);
+        } else if (variant == 1u) { // vsrt2
+            d[0] = vmin(t[0], s[0]); d[1] = vmin(t[1], s[1]);
+            d[2] = vmax(s[2], t[2]); d[3] = vmax(s[3], t[3]);
+        } else if (variant == 2u) { // vsrt3
+            d[0] = vmax(s[0], t[0]); d[1] = vmin(t[1], s[1]);
+            d[2] = vmax(s[2], t[2]); d[3] = vmin(t[3], s[3]);
+        } else { // vsrt4
+            d[0] = vmax(s[0], t[0]); d[1] = vmax(s[1], t[1]);
+            d[2] = vmin(t[2], s[2]); d[3] = vmin(t[3], s[3]);
+        }
+        write_vfpu_vector_with_destination_prefix(d, destination_register, length);
+    }
+
+    void execute_vfpu_vcrs(std::uint32_t destination_register, std::uint32_t source_register,
+                           std::uint32_t target_register, std::uint32_t length) noexcept {
+        if (length == 0u || length > 4u) return;
+        float s[4]{}, t[4]{}, d[4]{};
+        read_vfpu_vector(s, source_register, length);
+        read_vfpu_vector(t, target_register, length);
+        const std::uint32_t spfx = (vfpu_ctrl[0] & ~0x3Fu) | (1u | (2u << 2u) | (0u << 4u)); // yzx?
+        const std::uint32_t tpfx = (vfpu_ctrl[1] & ~0x3Fu) | (2u | (0u << 2u) | (1u << 4u)); // zxy?
+        apply_vfpu_prefix_raw(s, length, spfx);
+        apply_vfpu_prefix_raw(t, length, tpfx);
+        for (std::uint32_t i = 0u; i < length; ++i) d[i] = s[i] * t[i];
+        write_vfpu_vector_with_destination_prefix(d, destination_register, length);
+    }
+
+    void execute_vfpu_vdet(std::uint32_t destination_scalar_register, std::uint32_t source_register,
+                           std::uint32_t target_register, std::uint32_t length) noexcept {
+        if (length == 0u || length > 4u) return;
+        float s[4]{}, t[4]{};
+        read_vfpu_vector(s, source_register, length);
+        apply_vfpu_source_prefix(s, 4u, 0u);
+        read_vfpu_vector(t, target_register, length);
+        const std::uint32_t tpfx = (vfpu_ctrl[1] & ~0x0Fu) | (1u | (0u << 2u)); // yx??
+        apply_vfpu_prefix_raw(t, 4u, tpfx);
+        s[1] = -s[1];
+        const float out[1]{s[0] * t[0] + s[1] * t[1] + s[2] * t[2] + s[3] * t[3]};
+        write_vfpu_vector_with_destination_prefix(out, destination_scalar_register, 1u);
+    }
+
     template <std::uint32_t DestinationScalarRegister, std::uint32_t SourceRegister,
               std::uint32_t TargetRegister, std::uint32_t Length>
     PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vdot_ct() noexcept {

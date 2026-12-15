@@ -4154,7 +4154,7 @@ L_08994BB8:
           ctx.vfpu[psprecomp::AllegrexContext::vfpu_vector_lane_index(0u, 4u, vfpu_i)] = std::bit_cast<float>(static_cast<std::uint32_t>(vfpu_d[vfpu_i]));
       }
       ctx.eat_vfpu_prefixes(); }
-    abi::unsupported(rt, 0x08994BCCu, 0xD03C8080u, "vfpu4 not lowered yet"); return;
+    ctx.execute_vfpu_vi2x(0u, 0u, 4u, 0u);
     ctx.set_gpr(2, ctx.vfpu_scalar_bits(0u));
     // nop
     return;
@@ -5044,10 +5044,10 @@ L_08994FC4:
         std::bit_cast<float>(mem.aot_load32(vfpu_address + 8u)),
         std::bit_cast<float>(mem.aot_load32(vfpu_address + 12u))};
       ctx.write_vfpu_vector(vfpu_value, 0u, 4u); }
-    abi::unsupported(rt, 0x08994FCCu, 0xD0498081u, "vfpu4 not lowered yet"); return;
+    ctx.execute_vfpu_vsrt(1u, 0u, 4u, 3u);
     { float vfpu_value[4]{};
       ctx.write_vfpu_vector_with_destination_prefix(vfpu_value, 2u, 1u); }
-    abi::unsupported(rt, 0x08994FD4u, 0xD0488181u, "vfpu4 not lowered yet"); return;
+    ctx.execute_vfpu_vsrt(1u, 1u, 4u, 2u);
     ctx.execute_vfpu_vcmp(33u, 2u, 1u, 3u);
     { float vfpu_s[4]{}, vfpu_d[4]{};
       ctx.read_vfpu_vector_with_source_prefix(vfpu_s, 1u, 1u, 0u);
@@ -5083,10 +5083,10 @@ L_08994FF8:
       ctx.write_vfpu_vector(vfpu_value, 0u, 4u); }
     { float vfpu_value[4]{};
       ctx.write_vfpu_vector_with_destination_prefix(vfpu_value, 96u, 1u); }
-    abi::unsupported(rt, 0x08995004u, 0xD0498081u, "vfpu4 not lowered yet"); return;
+    ctx.execute_vfpu_vsrt(1u, 0u, 4u, 3u);
     { float vfpu_value[4]{};
       ctx.write_vfpu_vector_with_destination_prefix(vfpu_value, 2u, 1u); }
-    abi::unsupported(rt, 0x0899500Cu, 0xD0488181u, "vfpu4 not lowered yet"); return;
+    ctx.execute_vfpu_vsrt(1u, 1u, 4u, 2u);
     ctx.execute_vfpu_vcmp(1u, 2u, 1u, 3u);
     { float vfpu_s[4]{}, vfpu_d[4]{};
       ctx.read_vfpu_vector_with_source_prefix(vfpu_s, 1u, 1u, 0u);

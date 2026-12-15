@@ -260,9 +260,37 @@ bool interpret_vfpu(Context &ctx, psprecomp::GuestMemory &mem, const psprecomp::
         }
         return true;
     }
+    if (op == 0x19u) {
+        const std::uint32_t sub = (w >> 23u) & 7u;
+        if (sub == 5u) { ctx.execute_vfpu_vcrs(vd, vs, vt, n); return true; }
+        if (sub == 6u) { ctx.execute_vfpu_vdet(vd, vs, vt, n); return true; }
+    }
+    if (op == 0x34u && ((w >> 21u) & 31u) == 1u) {
+        const std::uint32_t operation = (w >> 16u) & 31u;
+        if (operation >= 28u && operation <= 31u) {
+            ctx.execute_vfpu_vi2x(vd, vs, n, operation - 28u);
+            return true;
+        }
+    }
     if (op == 0x34u && ((w >> 21u) & 31u) == 2u) {
         const std::uint32_t operation = (w >> 16u) & 31u;
         float s[4]{}, out[4]{};
+        if (operation == 0u || operation == 1u) {
+            ctx.execute_vfpu_vsrt(vd, vs, n, operation);
+            return true;
+        }
+        if (operation == 2u || operation == 3u) {
+            ctx.execute_vfpu_vbfy(vd, vs, n, operation == 3u);
+            return true;
+        }
+        if (operation == 8u || operation == 9u) {
+            ctx.execute_vfpu_vsrt(vd, vs, n, operation - 6u);
+            return true;
+        }
+        if (operation >= 25u && operation <= 27u) {
+            ctx.execute_vfpu_color_conv(vd, vs, n, operation - 24u);
+            return true;
+        }
         if (operation == 10u) {
             ctx.read_vfpu_vector_with_source_prefix(s, vs, n, 0u);
             for (std::uint32_t i = 0; i < n; ++i) out[i] = s[i] > 0.0f ? 1.0f : (s[i] < 0.0f ? -1.0f : 0.0f);
