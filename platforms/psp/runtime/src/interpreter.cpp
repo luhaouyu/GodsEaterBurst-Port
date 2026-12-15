@@ -259,6 +259,9 @@ struct Interpreter {
     // Calls `target` the way the guest would: native when recompiled, otherwise interpreted in place.
     // Returns true when the call was made natively (the caller continues after it).
     bool native_call(std::uint32_t target) {
+        if (rt.dispatch_dynamic_hle(target, ctx)) {
+            return true;
+        }
         if (const GuestFunction f = rt.lookup(target & 0x3FFFFFFFu)) {
             f(rt, ctx);
             return true;

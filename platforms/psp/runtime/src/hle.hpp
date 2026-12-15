@@ -45,10 +45,15 @@ void set_working_directory(Runtime &rt, const std::string &psp_path);
 // Per-runtime HLE state lives in module-level tables keyed by the Runtime; the destructor drops each entry (closing
 // host files and so on) so that a later Runtime at the same address starts clean.
 void io_release(Runtime &rt);
+void misc_release(Runtime &rt);
 void display_release(Runtime &rt);
 void ge_release(Runtime &rt);
 void mpeg_release(Runtime &rt);
 void net_release(Runtime &rt);
+
+// Reads an entire PSP file (disc0:, ms0:, host0:, including disc0:/sce_lbn...) or an open fd into host memory.
+[[nodiscard]] std::optional<std::vector<std::uint8_t>> io_read_all(Runtime &rt, const std::string &psp_path);
+[[nodiscard]] std::optional<std::vector<std::uint8_t>> io_read_fd(Runtime &rt, int fd, std::string *out_path = nullptr);
 
 // The ad hoc control library of this runtime (hle_net.cpp), for the network configuration dialog. Using it starts talking to
 // the ad hoc server, when one is configured.

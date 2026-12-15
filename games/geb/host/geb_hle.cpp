@@ -429,25 +429,6 @@ void FontOpenUserMemory(Runtime &rt, Context &ctx) {
     ret(ctx, 1);
 }
 
-// ------------------------------------------------------------------ ModuleMgrForUser
-
-void GetModuleIdList(Runtime &rt, Context &ctx) {
-    const std::uint32_t ids = arg(ctx, 0);
-    const std::uint32_t count_ptr = arg(ctx, 2);
-    if (ids != 0) rt.memory().store32(ids, 1u);
-    if (count_ptr != 0) rt.memory().store32(count_ptr, 1u);
-    ret(ctx, 0);
-}
-
-void QueryModuleInfo(Runtime &rt, Context &ctx) {
-    const std::uint32_t info = arg(ctx, 1);
-    if (info != 0) {
-        const std::uint32_t sz = rt.memory().load32(info);
-        if (sz > 4u && sz <= 256u) rt.memory().zero(info + 4u, sz - 4u);
-    }
-    ret(ctx, 0);
-}
-
 // ------------------------------------------------------------------ sceNetAdhocctl
 
 void AdhocctlGetState(Runtime &rt, Context &ctx) {
@@ -559,11 +540,6 @@ const HleFunction kExtraFunctions[] = {
     // Kernel_Library
     {"Kernel_Library", 0x1839852Au, "sceKernelMemcpy", &KernelMemcpy},
     {"Kernel_Library", 0x37431849u, "sceKernelTryLockLwMutex_600", &KernelTryLockLwMutex600},
-
-    // ModuleMgrForUser
-    {"ModuleMgrForUser", 0xF2D8D1B4u, "sceKernelLoadModuleByID", &RetOne},
-    {"ModuleMgrForUser", 0x644395E2u, "sceKernelGetModuleIdList", &GetModuleIdList},
-    {"ModuleMgrForUser", 0x748CBED9u, "sceKernelQueryModuleInfo", &QueryModuleInfo},
 
     // SysMemUserForUser
     {"SysMemUserForUser", 0x35669D4Cu, "sceKernelSetCompiledSdkVersion603_605", &RetZero},

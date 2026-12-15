@@ -86,6 +86,7 @@ Runtime::~Runtime() {
     if (ticker_.joinable()) ticker_.join();
     hle::ge_release(*this);
     hle::display_release(*this);
+    hle::misc_release(*this);
     hle::io_release(*this);
     hle::mpeg_release(*this);
     hle::net_release(*this);
@@ -172,7 +173,85 @@ const HleFunction *Runtime::find_hle(std::string_view library, std::uint32_t nid
     return it != hle_.end() ? it->second : nullptr;
 }
 
-static void load_elf_image(const psprecomp::Elf32Image &elf, psprecomp::GuestMemory &memory, Kernel &kernel) {
+std::size_t Runtime::register_module_exports(const psprecomp::PspModuleInfo &module, int owner_module) {
+    if (module.ent_top == 0u || module.ent_end <= module.ent_top) return 0u;
+    std::size_t count = 0u;
+    std::uint32_t cursor = module.ent_top;
+    while (cursor < module.ent_end && memory_.contains(cursor, 16u)) {
+        const std::uint32_t libname_ptr = memory_.load32(cursor);
+        const std::uint8_t len_words = memory_.load8(cursor + 8u);
+        const std::uint8_t vcount = memory_.load8(cursor + 9u);
+        const std::uint16_t fcount = memory_.load16(cursor + 10u);
+        const std::uint32_t table_ptr = memory_.load32(cursor + 12u);
+        const std::uint32_t entry_bytes = std::max<std::uint32_t>(16u, static_cast<std::uint32_t>(len_words) * 4u);
+        if (entry_bytes == 0u || cursor + entry_bytes < cursor || cursor + entry_bytes > module.ent_end) break;
+
+        if (libname_ptr != 0u && table_ptr != 0u) {
+            const std::string libname = memory_.read_c_string(libname_ptr, 128u);
+            const std::uint32_t total = static_cast<std::uint32_t>(fcount) + static_cast<std::uint32_t>(vcount);
+            if (!libname.empty() && total > 0u && memory_.contains(table_ptr, static_cast<std::size_t>(total) * 8u)) {
+                auto &lib_map = guest_exports_[libname];
+                for (std::uint32_t i = 0u; i < total; ++i) {
+                    const std::uint32_t nid = memory_.load32(table_ptr + i * 4u);
+                    const std::uint32_t target = memory_.load32(table_ptr + (total + i) * 4u);
+                    lib_map[nid] = GuestExport{target, owner_module};
+                    ++count;
+                }
+            }
+        }
+        cursor += entry_bytes;
+    }
+    return count;
+}
+
+std::optional<std::uint32_t> Runtime::find_export(std::string_view library, std::uint32_t nid) const {
+    const auto lib_it = guest_exports_.find(std::string(library));
+    if (lib_it == guest_exports_.end()) return std::nullopt;
+    const auto nid_it = lib_it->second.find(nid);
+    if (nid_it == lib_it->second.end()) return std::nullopt;
+    return nid_it->second.address;
+}
+
+void Runtime::unregister_module_exports(int owner_module) {
+    for (auto it = guest_exports_.begin(); it != guest_exports_.end();) {
+        auto &lib_map = it->second;
+        for (auto eit = lib_map.begin(); eit != lib_map.end();) {
+            if (eit->second.owner_module == owner_module) eit = lib_map.erase(eit);
+            else ++eit;
+        }
+        if (lib_map.empty()) it = guest_exports_.erase(it);
+        else ++it;
+    }
+}
+
+void Runtime::register_dynamic_hle(std::uint32_t stub_address, const HleFunction *hle) {
+    if (hle != nullptr) dynamic_hle_[stub_address & 0x3FFFFFFFu] = hle;
+}
+
+void Runtime::unregister_dynamic_hle_range(std::uint32_t start, std::uint32_t end) {
+    const std::uint32_t lo = start & 0x3FFFFFFFu;
+    const std::uint32_t hi = end & 0x3FFFFFFFu;
+    for (auto it = dynamic_hle_.begin(); it != dynamic_hle_.end();) {
+        if (it->first >= lo && it->first < hi) it = dynamic_hle_.erase(it);
+        else ++it;
+    }
+}
+
+bool Runtime::dispatch_dynamic_hle(std::uint32_t address, Context &ctx) {
+    if (dynamic_hle_.empty()) return false;
+    const auto it = dynamic_hle_.find(address & 0x3FFFFFFFu);
+    if (it == dynamic_hle_.end() || it->second == nullptr) return false;
+    const HleFunction *hle = it->second;
+    if (options_.trace_imports) {
+        std::fprintf(stderr, "[hle-prx] %s(%08X, %08X, %08X, %08X)\n", hle->name, ctx.gpr[4], ctx.gpr[5],
+                     ctx.gpr[6], ctx.gpr[7]);
+    }
+    note_import(hle->name);
+    hle->handler(*this, ctx);
+    return true;
+}
+
+static void load_elf_image(Runtime &rt, const psprecomp::Elf32Image &elf, psprecomp::GuestMemory &memory, Kernel &kernel) {
     const std::uint32_t load_base = elf.is_psp_prx() ? psprecomp::kDefaultPspUserLoadBase : 0u;
     if (elf.is_psp_prx()) {
         const auto stats = elf.load_and_relocate(memory, load_base);
@@ -180,6 +259,11 @@ static void load_elf_image(const psprecomp::Elf32Image &elf, psprecomp::GuestMem
                      elf.source_name().c_str(), load_base, stats.total, stats.invalid);
     } else {
         elf.load_into(memory, 0u);
+    }
+    if (const auto mod = elf.find_module_info(memory, load_base)) {
+        const std::size_t n_exp = rt.register_module_exports(*mod, 0);
+        std::fprintf(stderr, "[runtime] registered %zu exports from '%s' (gp=0x%08X)\n",
+                     n_exp, mod->name.c_str(), mod->gp);
     }
     std::uint32_t user_lo = ~0u, user_hi = 0u;
     std::uint32_t kern_lo = ~0u, kern_hi = 0u;
@@ -208,12 +292,12 @@ static void load_elf_image(const psprecomp::Elf32Image &elf, psprecomp::GuestMem
 
 void Runtime::load_elf(const std::filesystem::path &path) {
     const auto elf = psprecomp::Elf32Image::from_file(path);
-    load_elf_image(elf, memory_, *kernel_);
+    load_elf_image(*this, elf, memory_, *kernel_);
 }
 
 void Runtime::load_elf_bytes(std::vector<std::uint8_t> bytes, std::string source_name) {
     const auto elf = psprecomp::Elf32Image::from_bytes(std::move(bytes), std::move(source_name));
-    load_elf_image(elf, memory_, *kernel_);
+    load_elf_image(*this, elf, memory_, *kernel_);
 }
 
 int Runtime::run(const Program &program, std::string_view boot_path) {
@@ -321,6 +405,7 @@ GuestFunction Runtime::lookup(std::uint32_t address) const noexcept {
 }
 
 void Runtime::call(Context &ctx, std::uint32_t address) {
+    if (dispatch_dynamic_hle(address, ctx)) return;
     GuestFunction f = lookup(address & 0x3FFFFFFFu);
     if (interpret_only_ && f != nullptr &&
         !std::binary_search(import_stubs_.begin(), import_stubs_.end(), address & 0x3FFFFFFFu)) {

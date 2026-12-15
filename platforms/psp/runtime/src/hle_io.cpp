@@ -742,6 +742,66 @@ std::span<const HleFunction> io_functions() { return kFunctions; }
 void set_working_directory(Runtime &rt, const std::string &psp_path) { state(rt).cwd = psp_path; }
 std::string working_directory(Runtime &rt) { return state(rt).cwd; }
 
+std::optional<std::vector<std::uint8_t>> io_read_all(Runtime &rt, const std::string &psp_path) {
+    auto &s = state(rt);
+    const auto [device, inner] = split_device(rt, psp_path);
+    if (s.disc && is_disc_device(device)) {
+        unsigned lba = 0, size = 0;
+        std::uint64_t offset = 0, total = 0;
+        if (std::sscanf(inner.c_str(), "/sce_lbn0x%x_size0x%x", &lba, &size) == 2 ||
+            std::sscanf(inner.c_str(), "/sce_lbn%u_size%u", &lba, &size) == 2) {
+            offset = static_cast<std::uint64_t>(lba) * IsoImage::kSectorSize;
+            total = size;
+        } else {
+            const auto entry = s.disc->find(inner);
+            if (!entry || entry->is_directory) return std::nullopt;
+            offset = static_cast<std::uint64_t>(entry->lba) * IsoImage::kSectorSize;
+            total = entry->size;
+        }
+        if (total == 0 || total > (32u << 20u)) return std::nullopt;
+        return s.disc->read_bytes(offset, static_cast<std::size_t>(total));
+    }
+    const auto host = host_path(rt, psp_path);
+    if (!host) return std::nullopt;
+    std::FILE *f = std::fopen(host->string().c_str(), "rb");
+    if (f == nullptr) return std::nullopt;
+    std::fseek(f, 0, SEEK_END);
+    const long sz = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > static_cast<long>(32u << 20u)) {
+        std::fclose(f);
+        return std::nullopt;
+    }
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(sz));
+    const std::size_t got = std::fread(out.data(), 1, out.size(), f);
+    std::fclose(f);
+    out.resize(got);
+    return out;
+}
+
+std::optional<std::vector<std::uint8_t>> io_read_fd(Runtime &rt, int fd, std::string *out_path) {
+    OpenFile *f = file(rt, fd);
+    if (f == nullptr) return std::nullopt;
+    if (out_path != nullptr) *out_path = f->psp_path;
+    if (f->file == nullptr) {
+        if (f->image_size == 0 || f->image_size > (32u << 20u)) return std::nullopt;
+        return state(rt).disc->read_bytes(f->image_offset, static_cast<std::size_t>(f->image_size));
+    }
+    const long saved = std::ftell(f->file);
+    std::fseek(f->file, 0, SEEK_END);
+    const long sz = std::ftell(f->file);
+    std::fseek(f->file, 0, SEEK_SET);
+    if (sz <= 0 || sz > static_cast<long>(32u << 20u)) {
+        if (saved >= 0) std::fseek(f->file, saved, SEEK_SET);
+        return std::nullopt;
+    }
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(sz));
+    const std::size_t got = std::fread(out.data(), 1, out.size(), f->file);
+    if (saved >= 0) std::fseek(f->file, saved, SEEK_SET);
+    out.resize(got);
+    return out;
+}
+
 void io_release(Runtime &rt) {
     const auto it = g_states.find(&rt);
     if (it == g_states.end()) return;

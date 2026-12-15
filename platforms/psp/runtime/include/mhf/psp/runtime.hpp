@@ -10,6 +10,10 @@
 #include "psprecomp/allegrex_context.hpp"
 #include "psprecomp/guest_memory.hpp"
 
+namespace psprecomp {
+struct PspModuleInfo;
+}
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -150,6 +154,14 @@ public:
     void add_hle(std::span<const HleFunction> functions);
     [[nodiscard]] const HleFunction *find_hle(std::string_view library, std::uint32_t nid) const;
 
+    // Guest module export registry (.lib.ent) and dynamic PRX HLE stub dispatch.
+    std::size_t register_module_exports(const psprecomp::PspModuleInfo &module, int owner_module = 0);
+    [[nodiscard]] std::optional<std::uint32_t> find_export(std::string_view library, std::uint32_t nid) const;
+    void unregister_module_exports(int owner_module);
+    void register_dynamic_hle(std::uint32_t stub_address, const HleFunction *hle);
+    void unregister_dynamic_hle_range(std::uint32_t start, std::uint32_t end);
+    bool dispatch_dynamic_hle(std::uint32_t address, Context &ctx);
+
     // Loads a static or relocatable PSP ELF/PRX into guest memory and records its layout.
     void load_elf(const std::filesystem::path &path);
     void load_elf_bytes(std::vector<std::uint8_t> bytes, std::string source_name = "<memory>");
@@ -241,6 +253,12 @@ private:
     std::unordered_map<std::string, bool> patches_;
     std::unordered_map<std::uint64_t, const HleFunction *> hle_;
     std::unordered_map<std::uint64_t, bool> reported_unimplemented_;
+    struct GuestExport {
+        std::uint32_t address{};
+        int owner_module{};
+    };
+    std::unordered_map<std::string, std::unordered_map<std::uint32_t, GuestExport>> guest_exports_;
+    std::unordered_map<std::uint32_t, const HleFunction *> dynamic_hle_;
     std::uint64_t overlay_activations_{};
 };
 

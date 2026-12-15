@@ -208,11 +208,28 @@ RelocationStats Elf32Image::apply_relocations(GuestMemory &memory, std::uint32_t
     if (!is_psp_prx()) return stats;
 
     const auto segment_addresses = segment_runtime_addresses(load_base);
+    struct RelocSource {
+        std::uint32_t offset;
+        std::uint32_t size;
+        std::string label;
+    };
+    std::vector<RelocSource> sources;
     for (const auto &section : sections_) {
-        if (section.type != kSectionTypePspRel) continue;
-        if ((section.size % sizeof(Rel32)) != 0u) throw Error("Malformed PSP relocation section " + section.name);
-        const std::size_t count = section.size / sizeof(Rel32);
-        const auto raw = checked_span(section.offset, section.size);
+        if (section.type == kSectionTypePspRel && section.size > 0u) {
+            sources.push_back({section.offset, section.size, section.name});
+        }
+    }
+    if (sources.empty()) {
+        for (std::size_t i = 0; i < segments_.size(); ++i) {
+            if (segments_[i].type == kSectionTypePspRel && segments_[i].file_size > 0u) {
+                sources.push_back({segments_[i].offset, segments_[i].file_size, "PT_LOPROC#" + std::to_string(i)});
+            }
+        }
+    }
+    for (const auto &source : sources) {
+        if ((source.size % sizeof(Rel32)) != 0u) throw Error("Malformed PSP relocation section " + source.label);
+        const std::size_t count = source.size / sizeof(Rel32);
+        const auto raw = checked_span(source.offset, source.size);
         std::vector<Rel32> rels(count);
         std::vector<std::uint32_t> original_ops(count);
         std::vector<bool> valid(count, true);
@@ -323,12 +340,23 @@ std::vector<PspRelocationSite> Elf32Image::relocation_sites(std::uint32_t load_b
 }
 
 std::optional<PspModuleInfo> Elf32Image::find_module_info(const GuestMemory &memory, std::uint32_t load_base) const {
+    std::uint32_t addr = 0u;
     const auto section_it = std::find_if(sections_.begin(), sections_.end(), [](const ElfSection &section) {
         return section.name == ".rodata.sceModuleInfo" || section.name == ".sceModuleInfo";
     });
-    if (section_it == sections_.end() || section_it->size < sizeof(ModuleInfo32)) return std::nullopt;
-    const std::uint32_t addr = section_runtime_address(*section_it, load_base);
-    if (!memory.contains(addr, sizeof(ModuleInfo32))) return std::nullopt;
+    if (section_it != sections_.end() && section_it->size >= sizeof(ModuleInfo32)) {
+        addr = section_runtime_address(*section_it, load_base);
+    } else {
+        for (std::size_t i = 0; i < segments_.size(); ++i) {
+            const auto &seg = segments_[i];
+            if (seg.type == kPtLoad && seg.paddr != 0u && seg.paddr >= seg.offset) {
+                const std::uint32_t paddr = seg.paddr & 0x7FFFFFFFu;
+                addr = segment_runtime_address(i, load_base) + (paddr - seg.offset);
+                break;
+            }
+        }
+    }
+    if (addr == 0u || !memory.contains(addr, sizeof(ModuleInfo32))) return std::nullopt;
 
     char name[28]{};
     for (std::size_t i = 0; i < sizeof(name); ++i) {
