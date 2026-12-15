@@ -30,7 +30,6 @@ inline void ret64(Context &ctx, std::uint64_t v) {
 }
 
 void RetZero(Runtime &, Context &ctx) { ret(ctx, 0); }
-void RetOne(Runtime &, Context &ctx) { ret(ctx, 1); }
 
 // ------------------------------------------------------------------ scePower / sceUmd / sceImpose
 
@@ -444,27 +443,18 @@ void AdhocctlGetParameter(Runtime &rt, Context &ctx) {
 
 // ------------------------------------------------------------------ sceAtrac3plus / sceMpeg extras
 
-void AtracGetBufferInfoForResetting(Runtime &rt, Context &ctx) {
-    if (const auto *fn = rt.find_hle("sceAtrac3plus", 0x2DD3E298u)) {
-        fn->handler(rt, ctx);
-        return;
-    }
+void AtracGetContextAddress(Runtime &, Context &ctx) {
+    // _sceAtracGetContextAddress(int atracID): return 0 when no guest SceAtracContext buffer is exposed.
     ret(ctx, 0);
 }
 
-void MpegRingbufferConstruct(Runtime &rt, Context &ctx) {
-    if (const auto *fn = rt.find_hle("sceMpeg", 0x37295ED8u)) {
-        fn->handler(rt, ctx);
-        return;
-    }
-    ret(ctx, 0);
+void MpegRingbufferQueryPackNum(Runtime &, Context &ctx) {
+    // Matches hle_mpeg.cpp: media::kPackSize (2048) + kRingbufferPacketOverhead (104) = 2152 bytes per pack.
+    const std::uint32_t mem_size = arg(ctx, 0);
+    ret(ctx, mem_size / (2048u + 104u));
 }
 
-void MpegAtracDecode(Runtime &rt, Context &ctx) {
-    if (const auto *fn = rt.find_hle("sceMpeg", 0x800C44DFu)) {
-        fn->handler(rt, ctx);
-        return;
-    }
+void MpegAvcDecodeFlush(Runtime &, Context &ctx) {
     ret(ctx, 0);
 }
 
@@ -476,7 +466,7 @@ const HleFunction kExtraFunctions[] = {
     // scePower
     {"scePower", 0x34F9C463u, "scePowerGetPllClockFrequencyInt", &PowerGetPllClock},
     {"scePower", 0x8EFB3FA2u, "scePowerGetBatteryLifeTime", &PowerGetBatteryLifeTime},
-    {"scePower", 0xA85880D0u, "scePowerIsPowerOnline600", &RetOne},
+    {"scePower", 0xA85880D0u, "scePowerCheckWlanCoexistenceClock", &RetZero},
     {"scePower", 0xAC32C9CCu, "scePowerRequestSuspend", &RetZero},
 
     // sceImpose
@@ -484,11 +474,11 @@ const HleFunction kExtraFunctions[] = {
 
     // sceAtrac3plus
     {"sceAtrac3plus", 0x132F1ECAu, "sceAtracReinit", &RetZero},
-    {"sceAtrac3plus", 0x231FC6B7u, "sceAtracGetBufferInfoForReseting", &AtracGetBufferInfoForResetting},
+    {"sceAtrac3plus", 0x231FC6B7u, "_sceAtracGetContextAddress", &AtracGetContextAddress},
 
     // sceMpeg
-    {"sceMpeg", 0x4571CC64u, "sceMpegAtracDecode", &MpegAtracDecode},
-    {"sceMpeg", 0x769BEBB6u, "sceMpegRingbufferConstruct", &MpegRingbufferConstruct},
+    {"sceMpeg", 0x4571CC64u, "sceMpegAvcDecodeFlush", &MpegAvcDecodeFlush},
+    {"sceMpeg", 0x769BEBB6u, "sceMpegRingbufferQueryPackNum", &MpegRingbufferQueryPackNum},
 
     // sceJpeg (clean stubs)
     {"sceJpeg", 0x04B5AE02u, "sceJpegMJpegCsc", &RetZero},
@@ -500,14 +490,14 @@ const HleFunction kExtraFunctions[] = {
     {"sceJpeg", 0x8F2BB012u, "sceJpegGetOutputInfo", &RetZero},
     {"sceJpeg", 0x91EED83Cu, "sceJpegDecodeMJpegYCbCr", &RetZero},
     {"sceJpeg", 0x9D47469Cu, "sceJpegCreateMJpeg", &RetZero},
-    {"sceJpeg", 0xA06A75C4u, "sceJpegDecompressAllImage", &RetZero},
+    {"sceJpeg", 0xA06A75C4u, "sceJpegMJpegCscWithColorOption", &RetZero},
     {"sceJpeg", 0xAC9E70E6u, "sceJpegInitMJpeg", &RetZero},
 
     // sceMd5 (RFC 1321)
     {"sceMd5", 0x19884A15u, "sceMd5BlockInit", &Md5BlockInit},
-    {"sceMd5", 0x4876AFFFu, "sceMd5BlockUpdate", &Md5BlockUpdate},
-    {"sceMd5", 0x98E31A9Eu, "sceMd5BlockResult", &Md5BlockResult},
-    {"sceMd5", 0xA30206C2u, "sceMd5Digest", &Md5Digest},
+    {"sceMd5", 0xA30206C2u, "sceMd5BlockUpdate", &Md5BlockUpdate},
+    {"sceMd5", 0x4876AFFFu, "sceMd5BlockResult", &Md5BlockResult},
+    {"sceMd5", 0x98E31A9Eu, "sceMd5Digest", &Md5Digest},
 
     // sceLibFont
     {"sceLibFont", 0xBB8E7FE6u, "sceFontOpenUserMemory", &FontOpenUserMemory},
@@ -518,7 +508,7 @@ const HleFunction kExtraFunctions[] = {
     {"sceRtc", 0x27F98543u, "sceRtcFormatRFC3339LocalTime", &RtcFormatRFC3339LocalTime},
     {"sceRtc", 0x34885E0Du, "sceRtcConvertUtcToLocalTime", &RtcConvertUtcToLocalTime},
     {"sceRtc", 0x6FF40ACCu, "sceRtcGetTick", &RtcGetTick},
-    {"sceRtc", 0x7D1FBED3u, "sceRtcCheckValid", &RetZero},
+    {"sceRtc", 0x7D1FBED3u, "sceRtcSetAlarmTick", &RetZero},
     {"sceRtc", 0xE1C93E47u, "sceRtcGetTime64_t", &RtcGetTime64_t},
     {"sceRtc", 0xE51B4B7Au, "sceRtcTickAddDays", &RtcTickAddDays},
     {"sceRtc", 0xE6605BCAu, "sceRtcTickAddMinutes", &RtcTickAddMinutes},
@@ -561,9 +551,9 @@ const HleFunction kExtraFunctions[] = {
     {"ThreadManForUser", 0x5F32BEAAu, "sceKernelReferVTimerStatus", &ReferGenericStatus},
     {"ThreadManForUser", 0x730ED8BCu, "sceKernelReferCallbackStatus", &ReferGenericStatus},
     {"ThreadManForUser", 0x8218B4DDu, "sceKernelReferGlobalProfiler", &ReferSystemStatus},
-    {"ThreadManForUser", 0x4C145944u, "sceKernelReferMutexStatus", &ReferGenericStatus},
-    {"ThreadManForUser", 0x721067F3u, "sceKernelReferLwMutexStatus", &ReferGenericStatus},
-    {"ThreadManForUser", 0xA9C2CB9Au, "sceKernelReferSystemStatus", &ReferSystemStatus},
+    {"ThreadManForUser", 0x4C145944u, "sceKernelReferLwMutexStatusByID", &ReferGenericStatus},
+    {"ThreadManForUser", 0x721067F3u, "sceKernelReferTlsplStatus", &ReferGenericStatus},
+    {"ThreadManForUser", 0xA9C2CB9Au, "sceKernelReferMutexStatus", &ReferGenericStatus},
 
     // UtilsForUser
     {"UtilsForUser", 0x6AD345D7u, "sceKernelSetGPO", &RetZero},
