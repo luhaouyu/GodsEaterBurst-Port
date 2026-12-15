@@ -327,7 +327,7 @@ void PollMbx(Runtime &rt, Context &ctx) {
         return;
     }
     if (it->second.msgs.empty()) {
-        ret(ctx, 0x800201A7u); // SCE_KERNEL_ERROR_MBOX_NOMSG
+        ret(ctx, 0x800201B2u); // SCE_KERNEL_ERROR_MBOX_NOMSG
         return;
     }
     const std::uint32_t msg = it->second.msgs.front();

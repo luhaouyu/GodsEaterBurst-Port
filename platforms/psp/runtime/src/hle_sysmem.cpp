@@ -71,7 +71,57 @@ void SetCompiledSdkVersion(Runtime &, Context &ctx) { ret(ctx, 0); }
 void GetCompiledSdkVersion(Runtime &, Context &ctx) { ret(ctx, 0x06060010u); }
 
 void Printf(Runtime &rt, Context &ctx) {
-    std::fprintf(stderr, "[guest] %s", read_string(rt, arg(ctx, 0), 1024).c_str());
+    const std::string fmt = read_string(rt, arg(ctx, 0), 1024);
+    std::string out;
+    out.reserve(fmt.size() + 64);
+    unsigned arg_idx = 1;
+    auto next_arg = [&]() -> std::uint32_t {
+        if (arg_idx < 8u) return arg(ctx, arg_idx++);
+        const std::uint32_t stack_addr = ctx.gpr[29] + (arg_idx - 8u) * 4u;
+        ++arg_idx;
+        return rt.memory().contains(stack_addr, 4u) ? rt.memory().load32(stack_addr) : 0u;
+    };
+    for (std::size_t i = 0; i < fmt.size(); ++i) {
+        if (fmt[i] != '%' || i + 1 >= fmt.size()) {
+            out.push_back(fmt[i]);
+            continue;
+        }
+        ++i;
+        if (fmt[i] == '%') {
+            out.push_back('%');
+            continue;
+        }
+        while (i < fmt.size() && (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' || fmt[i] == '#' ||
+                                  fmt[i] == '0' || (fmt[i] >= '0' && fmt[i] <= '9') || fmt[i] == '.' ||
+                                  fmt[i] == 'l' || fmt[i] == 'h')) {
+            ++i;
+        }
+        if (i >= fmt.size()) break;
+        const char spec = fmt[i];
+        char buf[64]{};
+        if (spec == 's') {
+            out += read_string(rt, next_arg(), 1024);
+        } else if (spec == 'd' || spec == 'i') {
+            std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(next_arg()));
+            out += buf;
+        } else if (spec == 'u') {
+            std::snprintf(buf, sizeof(buf), "%u", next_arg());
+            out += buf;
+        } else if (spec == 'x' || spec == 'p') {
+            std::snprintf(buf, sizeof(buf), "%x", next_arg());
+            out += buf;
+        } else if (spec == 'X') {
+            std::snprintf(buf, sizeof(buf), "%X", next_arg());
+            out += buf;
+        } else if (spec == 'c') {
+            out.push_back(static_cast<char>(next_arg() & 0xFFu));
+        } else {
+            out.push_back('%');
+            out.push_back(spec);
+        }
+    }
+    std::fprintf(stderr, "[guest] %s", out.c_str());
+    if (out.empty() || out.back() != '\n') std::fputc('\n', stderr);
     ret(ctx, 0);
 }
 
